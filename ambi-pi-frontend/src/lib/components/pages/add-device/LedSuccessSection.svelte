@@ -10,34 +10,25 @@
 </script>
 
 <div class="relative flex w-full flex-col overflow-x-hidden">
-	<div class="flex flex-1 flex-col items-center justify-center px-6 py-26">
+	<div class="flex flex-1 flex-col items-center justify-center px-4 py-20">
 		<div class="relative mb-12 flex items-center justify-center">
 			<div class="rgb-aura absolute size-54 rounded-full"></div>
 			<div class="rgb-aura-reverse absolute size-54 rounded-full"></div>
 			<div
-				class="relative z-10 flex size-40 items-center justify-center rounded-full border-4 border-white bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
+				class="relative z-10 flex size-40 items-center justify-center rounded-full bg-slate-900 ring-1 ring-white/10"
 			>
-				<span class="material-symbols-outlined text-[#22c55e]" style="font-size: 60px;"
-					>check_circle</span
-				>
+				<span class="material-symbols-outlined text-[64px]! text-emerald-400">check_circle</span>
 			</div>
 		</div>
 		<div class="mb-12 text-center">
-			<h1
-				class="font-display text-3xl leading-tight font-bold tracking-tight text-slate-900 dark:text-white"
-			>
-				LED Strip Connected!
-			</h1>
-			<p
-				class="mx-auto mt-4 max-w-[320px] text-base leading-relaxed text-slate-500 dark:text-slate-400"
-			>
-				Your Ambi-Pi controller is now successfully managing <span class="text-primary font-bold"
-					>{ledCount}</span
-				> LEDs. You can now control your lights or proceed to TV calibration.
+			<h1 class="text-2xl leading-tight font-bold text-white">LED strip connected</h1>
+			<p class="mx-auto mt-3 max-w-[300px] text-sm leading-relaxed text-slate-400">
+				Ambi-Pi is now driving <span class="font-mono font-semibold text-white">{ledCount}</span> LEDs.
+				Next, open the device to calibrate it to your TV.
 			</p>
 		</div>
 		<div class="flex w-full max-w-[480px] flex-col gap-4">
-			<Button onclick={onSubmit}>Back to Dashboard</Button>
+			<Button onclick={onSubmit}>Back to home</Button>
 		</div>
 	</div>
 </div>

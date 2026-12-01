@@ -1,6 +1,4 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import Button from '../input/Button.svelte';
 	import ConnectionStatus from '../layout/indicators/ConnectionStatus.svelte';
 
 	interface LedDeviceCardProps {
@@ -10,57 +8,69 @@
 		effectName?: string;
 		powered: boolean;
 		icon: string;
+		/** LED count, shown in the detail line. */
+		ledCount?: number;
 		onPower?: (event?: MouseEvent) => void | Promise<void>;
 	}
-	let { id, connected, deviceName, effectName, powered, icon, onPower }: LedDeviceCardProps =
-		$props();
+	let {
+		id,
+		connected,
+		deviceName,
+		effectName,
+		powered,
+		icon,
+		ledCount,
+		onPower
+	}: LedDeviceCardProps = $props();
 </script>
 
-<button
-	onclick={() => {
-		goto(`/device/${id}`);
-	}}
-	class="border-primary/20 w-full cursor-pointer overflow-hidden rounded-xl border bg-[#192233] shadow-xl transition-shadow hover:shadow-2xl"
->
-	<div
-		class="relative flex h-40 w-full items-center justify-center overflow-hidden"
-		data-alt="Vibrant rainbow mesh gradient representing LED effect"
-	>
-		{#if powered}
-			<div class="rainbow-mesh-1 absolute inset-0"></div>
-			<div class="rainbow-mesh-2 absolute inset-0"></div>
-		{:else}
-			<div class="absolute inset-0 bg-black/20"></div>
-		{/if}
-		<span class="material-symbols-outlined relative text-5xl text-white opacity-80">{icon}</span>
-	</div>
-	<div class="space-y-4 p-5">
-		<div class="flex items-start justify-between">
-			<div>
-				<ConnectionStatus connected={connected ? 'connected' : 'disconnected'} />
-				<h2 class="text-xl font-bold">{deviceName}</h2>
-				{#if effectName}
-					<p class="text-primary text-sm font-medium">Effect: {effectName}</p>
-				{/if}
-			</div>
-			<Button
-				onclick={(e) => {
-					e?.preventDefault();
-					e?.stopPropagation();
-					void onPower?.(e);
-				}}
-				fullWidth={false}
-				size="sm">{powered ? 'On' : 'Off'}</Button
+<!-- A link card with a separate power button, so the button isn't nested in a link. -->
+<div class="relative overflow-hidden rounded-2xl bg-slate-900/80">
+	<a href="/device/{id}" class="block transition-colors hover:bg-white/5">
+		<!-- Hero: an animated mesh while on, dimmed while off. -->
+		<div class="relative flex h-36 w-full items-center justify-center overflow-hidden">
+			{#if powered}
+				<div class="rainbow-mesh-1 absolute inset-0"></div>
+				<div class="rainbow-mesh-2 absolute inset-0"></div>
+			{:else}
+				<div class="absolute inset-0 bg-black/40"></div>
+			{/if}
+			<span
+				class="material-symbols-outlined relative text-[44px]! {powered
+					? 'text-white/90'
+					: 'text-slate-600'}">{icon}</span
 			>
 		</div>
-	</div>
-</button>
+		<div class="flex items-center gap-3 px-4 py-3.5 pr-20">
+			<div class="min-w-0 flex-1">
+				<h2 class="truncate text-base font-bold text-white">{deviceName}</h2>
+				<div class="mt-0.5 flex items-center gap-2">
+					<ConnectionStatus connected={connected ? 'connected' : 'disconnected'} />
+					{#if ledCount}
+						<span class="text-xs text-slate-500">· {ledCount} LEDs</span>
+					{/if}
+				</div>
+				{#if effectName}
+					<p class="mt-0.5 truncate text-xs text-blue-300">{effectName}</p>
+				{/if}
+			</div>
+		</div>
+	</a>
+	<button
+		type="button"
+		onclick={(e) => void onPower?.(e)}
+		aria-label={powered ? `Turn off ${deviceName}` : `Turn on ${deviceName}`}
+		aria-pressed={powered}
+		title={powered ? 'Turn off' : 'Turn on'}
+		class="absolute right-4 bottom-3.5 flex size-11 items-center justify-center rounded-lg transition-colors {powered
+			? 'bg-primary/20 hover:bg-primary/30 text-blue-300'
+			: 'bg-slate-800 text-slate-400 hover:text-white'}"
+	>
+		<span class="material-symbols-outlined text-[22px]!">power_settings_new</span>
+	</button>
+</div>
 
 <style>
-	.neon-glow-primary {
-		box-shadow: 0 0 15px rgba(19, 91, 236, 0.4);
-	}
-
 	@keyframes mesh-move-1 {
 		0%,
 		100% {
@@ -124,10 +134,5 @@
 		background-size: 200% 200%;
 		animation: mesh-move-2 15s ease-in-out infinite reverse;
 		opacity: 0.7;
-	}
-
-	.warm-mesh {
-		background-image: radial-gradient(at 50% 50%, #fcd34d 0%, #78350f 100%);
-		opacity: 0.6;
 	}
 </style>

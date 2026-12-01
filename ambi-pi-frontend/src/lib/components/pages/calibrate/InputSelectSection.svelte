@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Spinner from '$lib/components/layout/loaders/Spinner.svelte';
+	import { STATUS_STYLES, captureStatus } from '$lib/calibration/status';
 	import type { CaptureView } from '$lib/types/ledDevice';
 
 	interface Props {
@@ -54,6 +55,7 @@
 		<div class="flex flex-col gap-3">
 			{#each captures as capture (capture.id)}
 				{@const selected = capture.id === selectedId}
+				{@const status = captureStatus(capture)}
 				<button
 					type="button"
 					onclick={() => onSelect(capture)}
@@ -62,32 +64,35 @@
 						: 'bg-slate-900/80 hover:bg-slate-900'}"
 				>
 					<div
-						class="flex size-12 shrink-0 items-center justify-center rounded-xl {capture.live
+						class="flex size-12 shrink-0 items-center justify-center rounded-xl {status.tone ===
+						'live'
 							? 'bg-primary/20 text-primary'
 							: 'bg-slate-800 text-slate-500'}"
 					>
-						<span class="material-symbols-outlined text-2xl">
-							{capture.live ? 'videocam' : 'videocam_off'}
+						<span class="material-symbols-outlined text-[24px]!">
+							{status.tone === 'live' ? 'videocam' : 'videocam_off'}
 						</span>
 					</div>
 					<div class="min-w-0 flex-1">
 						<div class="flex items-center gap-2">
 							<p class="truncate text-base font-semibold text-white">{capture.id}</p>
 							<span
-								class="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase {capture.live
-									? 'bg-emerald-500/15 text-emerald-300'
-									: 'bg-slate-800 text-slate-400'}"
+								class="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase {STATUS_STYLES[
+									status.tone
+								].box}"
 							>
 								<span
-									class="size-1.5 rounded-full {capture.live
-										? 'animate-pulse bg-emerald-400'
-										: 'bg-slate-500'}"
+									class="size-1.5 rounded-full {STATUS_STYLES[status.tone].dot} {status.tone ===
+									'live'
+										? 'animate-pulse'
+										: ''}"
 								></span>
-								{capture.live ? 'Live' : 'Offline'}
+								{status.label}
 							</span>
 						</div>
-						<p class="mt-0.5 text-xs text-slate-400">
-							Camera {capture.camera_index} • {capture.fps} fps • {sampleCount(capture)} edge samples
+						<p class="mt-0.5 truncate text-xs text-slate-400">
+							{#if status.detail && status.tone !== 'live'}{status.detail} ·{/if}
+							Camera {capture.camera_index} · {capture.fps} fps · {sampleCount(capture)} edge samples
 						</p>
 					</div>
 					<span class="material-symbols-outlined text-slate-500">chevron_right</span>

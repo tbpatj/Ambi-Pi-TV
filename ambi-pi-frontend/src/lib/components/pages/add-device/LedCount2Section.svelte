@@ -61,53 +61,45 @@
 <div class="relative flex w-full flex-col overflow-x-hidden">
 	<div class="flex flex-1 flex-col justify-center px-4 py-8">
 		<div class="mb-8">
-			<h2
-				class="font-display text-center text-[28px] leading-tight font-bold tracking-tight text-slate-900 dark:text-white"
-			>
-				Do you see a Blue LED right next to a White LED?
-			</h2>
-			<p class="mt-3 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
+			<h1 class="text-center text-2xl leading-tight font-bold text-white">
+				Do you see a blue LED right next to a white LED?
+			</h1>
+			<p class="mt-2 px-6 text-center text-sm leading-relaxed text-slate-400">
 				This helps your Raspberry Pi determine the orientation and density of your LED strip.
 			</p>
 		</div>
 		<div class="mb-10 flex justify-center">
 			<div
-				class="relative flex aspect-video w-full max-w-[320px] items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xl dark:border-slate-700 dark:bg-slate-800"
+				class="relative flex aspect-video w-full max-w-[320px] items-center justify-center overflow-hidden rounded-2xl bg-black ring-1 ring-white/10"
 			>
 				<div class="flex gap-4">
 					<div class="size-8 rounded-full bg-white shadow-[0_0_15px_rgba(255,255,255,0.8)]"></div>
 					<div class="bg-primary size-8 rounded-full shadow-[0_0_15px_rgba(19,91,236,0.8)]"></div>
 				</div>
-				<div
-					class="absolute bottom-3 text-[10px] font-bold tracking-widest text-slate-400 uppercase"
-				>
-					Reference Preview
-				</div>
+				<div class="absolute bottom-3 text-[11px] font-medium text-slate-500">What to look for</div>
 			</div>
 		</div>
 		{#if previewError}
-			<p class="mb-4 text-center text-sm text-red-500">{previewError}</p>
+			<p class="mb-4 text-center text-sm text-red-400">{previewError}</p>
 		{/if}
 		<div class="flex w-full justify-center">
-			<div class="flex max-w-[480px] flex-1 flex-col items-stretch gap-4">
+			<div class="flex max-w-[480px] flex-1 flex-col items-stretch gap-3">
 				<Button onclick={() => onSubmit(ledCount ?? 20)} loading={ledRequestLoading}
 					>Yes, they are touching</Button
 				>
 				<Button onclick={handleNotTouch} variant="secondary" loading={ledRequestLoading}
-					>No, they apart</Button
+					>No, they’re apart</Button
 				>
 				<Button onclick={handleNone} variant="outline" loading={ledRequestLoading}
-					>I don't see a Blue LED</Button
+					>I don't see a blue LED</Button
 				>
 			</div>
 		</div>
 	</div>
-	<div class="flex items-center justify-center gap-2 p-6 text-slate-400">
-		<span class="material-symbols-outlined text-lg">info</span>
-		<span
-			class="hover:text-primary cursor-pointer text-xs font-medium tracking-wider uppercase transition-colors"
-			>How does indexing work?</span
+	<div class="flex items-center justify-center gap-1.5 p-6 text-slate-500">
+		<span class="material-symbols-outlined text-[16px]! leading-none">info</span>
+		<span class="text-xs"
+			>The white LED is the last one on the strip; the blue LED is the one before it.</span
 		>
 	</div>
-	<div class="h-8 bg-transparent"></div>
 </div>

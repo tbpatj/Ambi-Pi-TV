@@ -1,5 +1,8 @@
 <script lang="ts">
-	import { getCaptureSamples, setControlMode, setPixels } from '$lib/api';
+	import { getCaptureSamples, setControlModeOnUnload, setPixels } from '$lib/api';
+	import { refreshSoon } from '$lib/animation/sources';
+	import { deviceStore } from '$lib/stores/deviceStore';
+	import { STATUS_STYLES, captureStatus } from '$lib/calibration/status';
 	import Button from '$lib/components/input/Button.svelte';
 	import {
 		EDGE_LABELS,
@@ -46,6 +49,8 @@
 	let previewError = $state('');
 
 	const ledCount = $derived(device.ledCount);
+	// Before the first poll lands, fall back to the capture view we were given.
+	const inputStatus = $derived(captureStatus(samples ?? capture));
 	const edgeSegments = $derived(
 		selectedEdge
 			? segments.filter((s) => s.edge === selectedEdge).sort((a, b) => a.edgeStart - b.edgeStart)
@@ -64,6 +69,17 @@
 	onMount(() => {
 		void pollSamples();
 		pollTimer = setInterval(pollSamples, 500);
+
+		// Closing the tab/app or a full reload skips onDestroy; still hand the
+		// strip back so it doesn't stay stuck on the preview in manual mode.
+		const onPageHide = () => {
+			if (touchedStrip) {
+				touchedStrip = false;
+				setControlModeOnUnload(device.id, 'follow');
+			}
+		};
+		window.addEventListener('pagehide', onPageHide);
+		return () => window.removeEventListener('pagehide', onPageHide);
 	});
 
 	// --- Live preview on the real strip ------------------------------------
@@ -71,22 +87,26 @@
 	// coalesced: at most one in flight, and the latest state always wins.
 	let touchedStrip = false;
 	let previewPending = false;
-	let previewInFlight = false;
+	let previewInFlight: Promise<void> | null = null;
+	let destroyed = false;
 
 	const flushPreview = async () => {
 		if (previewInFlight) return;
-		while (previewPending) {
+		while (previewPending && livePreview && !destroyed) {
 			previewPending = false;
-			previewInFlight = true;
-			try {
-				await setPixels(device.id, previewPixels(ledCount, segments, activeId));
-				touchedStrip = true;
-				previewError = '';
-			} catch (error) {
-				previewError = error instanceof Error ? error.message : 'Could not reach the strip';
-			} finally {
-				previewInFlight = false;
-			}
+			// Mark before sending: if we leave mid-request, release must still
+			// hand the strip back once this write lands.
+			touchedStrip = true;
+			previewInFlight = setPixels(device.id, previewPixels(ledCount, segments, activeId)).then(
+				() => {
+					previewError = '';
+				},
+				(error) => {
+					previewError = error instanceof Error ? error.message : 'Could not reach the strip';
+				}
+			);
+			await previewInFlight;
+			previewInFlight = null;
 			await new Promise((r) => setTimeout(r, 50));
 		}
 	};
@@ -100,21 +120,32 @@
 		void flushPreview();
 	});
 
-	const releaseStrip = () => {
+	/**
+	 * Hand the strip back to its source (follow mode). Waits for any preview
+	 * write still in flight, so that write can't land afterwards and leave the
+	 * strip stuck in manual mode.
+	 */
+	const releaseStrip = async () => {
+		previewPending = false;
+		if (previewInFlight) await previewInFlight;
 		if (touchedStrip) {
 			touchedStrip = false;
-			void setControlMode(device.id, 'follow').catch(() => {});
+			// Through the store, so screens showing this device update right away.
+			await deviceStore.setControlMode(device.id, 'follow').catch(() => {});
+			// Playback updates on the server's next tick; fetch once more after it.
+			refreshSoon(300);
 		}
 	};
 
 	const toggleLivePreview = () => {
 		livePreview = !livePreview;
-		if (!livePreview) releaseStrip();
+		if (!livePreview) void releaseStrip();
 	};
 
 	onDestroy(() => {
+		destroyed = true;
 		if (pollTimer) clearInterval(pollTimer);
-		releaseStrip();
+		void releaseStrip();
 	});
 
 	// --- Editing -------------------------------------------------------------
@@ -180,14 +211,17 @@
 <main class="flex flex-1 flex-col px-4 pb-4 select-none">
 	<!-- Status pills -->
 	<div class="mb-4 flex items-center justify-between gap-3">
-		<div class="flex items-center gap-2 rounded-full bg-slate-900/80 px-3 py-1.5">
+		<!-- Same status as everywhere else: camera open AND a real picture = Live. -->
+		<div
+			class="flex min-w-0 items-center gap-2 rounded-full bg-slate-900/80 px-3 py-1.5"
+			title={inputStatus.detail}
+		>
 			<span
-				class="inline-block size-2 rounded-full {samples?.live
-					? 'animate-pulse bg-emerald-400'
-					: 'bg-slate-500'}"
+				class="inline-block size-2 shrink-0 rounded-full {STATUS_STYLES[inputStatus.tone]
+					.dot} {inputStatus.tone === 'live' ? 'animate-pulse' : ''}"
 			></span>
-			<span class="text-xs font-medium tracking-wide text-slate-300">
-				{capture.id} · {samples?.live ? 'Live' : 'Offline'}
+			<span class="truncate text-xs font-medium tracking-wide text-slate-300">
+				{capture.id} · {inputStatus.label}
 			</span>
 		</div>
 		<div class="flex items-center gap-1.5 rounded-full bg-blue-950/60 px-3 py-1.5">

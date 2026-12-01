@@ -1,31 +1,21 @@
-<div class="relative flex aspect-video w-full max-w-[280px] items-center justify-center">
-	<!-- Glow effect behind the TV -->
-	<div class="bg-primary/30 glow-aura absolute inset-4 rounded-full blur-3xl"></div>
-	<!-- TV Body -->
-	<div
-		class="relative z-10 flex h-full w-full flex-col overflow-hidden rounded-xl border-[6px] border-slate-800 bg-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-800"
-	>
-		<!-- Screen area with a subtle dark gradient -->
+<div class="flex flex-col items-center gap-8 py-6 text-center">
+	<!-- TV with a soft glow, matching the mapping menu's preview -->
+	<div class="relative w-full max-w-[260px]">
 		<div
-			class="relative flex flex-1 items-center justify-center overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900"
-			data-alt="TV screen with ambient blue glow behind it"
+			class="pointer-events-none absolute inset-0 rounded-xl"
+			style="box-shadow: 0 0 40px 6px rgb(19 91 236 / 0.3), 0 0 90px 18px rgb(6 182 212 / 0.12);"
+			aria-hidden="true"
+		></div>
+		<div
+			class="relative flex aspect-video w-full items-center justify-center rounded-xl bg-black ring-1 ring-white/10"
 		>
-			<span
-				class="material-symbols-outlined scale-[3] text-slate-600/30"
-				style="font-variation-settings: 'FILL' 1">tv</span
-			>
-			<!-- Mock Ambi-Pi effect inside the screen edges -->
-			<div class="border-primary/10 absolute inset-0 rounded-lg border-[10px]"></div>
+			<span class="material-symbols-outlined text-[40px]! text-slate-700">tv</span>
 		</div>
-		<!-- TV Stand -->
 	</div>
-	<div
-		class="absolute -bottom-4 left-1/2 h-2 w-20 -translate-x-1/2 rounded-full bg-slate-800 dark:bg-slate-700"
-	></div>
-</div>
-<div class="flex flex-col items-center gap-4 text-center">
-	<h1 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">No devices found</h1>
-	<p class="max-w-[280px] text-base leading-relaxed text-slate-500 dark:text-slate-400">
-		Bring your TV to life by adding your first Ambi-Pi controller.
-	</p>
+	<div class="flex flex-col items-center gap-2">
+		<h1 class="text-xl font-bold text-white">No devices yet</h1>
+		<p class="max-w-[260px] text-sm leading-relaxed text-slate-400">
+			Bring your TV to life by adding your first Ambi-Pi LED strip.
+		</p>
+	</div>
 </div>

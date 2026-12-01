@@ -1,3 +1,4 @@
+pub mod animation_assets;
 pub mod app;
 pub mod config;
 pub mod device;

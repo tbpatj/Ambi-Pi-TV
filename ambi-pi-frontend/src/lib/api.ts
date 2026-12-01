@@ -1,4 +1,8 @@
 import type {
+	AnimationAsset,
+	CameraView,
+	CaptureConfig,
+	CapturePatch,
 	CaptureSamples,
 	CaptureView,
 	ControlMode,
@@ -6,7 +10,11 @@ import type {
 	DevicePatch,
 	LEDDevice,
 	LEDDeviceType,
+	NoVideoConfig,
+	Playback,
+	PlaybackState,
 	PreviewKind,
+	SignalDetection,
 	SourceConfig
 } from '$lib/types/ledDevice';
 
@@ -20,6 +28,17 @@ export function apiBase(): string {
 	const env = import.meta.env.VITE_API_BASE;
 	if (typeof env === 'string' && env.length > 0) return env.replace(/\/$/, '');
 	return DEFAULT_API_BASE;
+}
+
+/** A failed API call; `status` is the HTTP status (0 when the server couldn't be reached). */
+export class ApiError extends Error {
+	constructor(
+		message: string,
+		readonly status: number
+	) {
+		super(message);
+		this.name = 'ApiError';
+	}
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -45,7 +64,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 			body && typeof body === 'object' && 'error' in body
 				? String((body as { error: unknown }).error)
 				: response.statusText;
-		throw new Error(message);
+		throw new ApiError(message, response.status);
 	}
 	return body as T;
 }
@@ -67,6 +86,30 @@ interface DeviceResponse {
 	controlMode?: string;
 	control_mode?: string;
 	connected: boolean;
+	noVideo?: NoVideoConfig;
+	no_video?: NoVideoConfig;
+	lastAmbientSource?: string | null;
+	last_ambient_source?: string | null;
+	smoothing?: number;
+	gamma?: number;
+	playback?: {
+		state: PlaybackState;
+		sinceMs?: number;
+		since_ms?: number;
+		sourceId?: string | null;
+		source_id?: string | null;
+	} | null;
+}
+
+const DEFAULT_NO_VIDEO: NoVideoConfig = { action: { kind: 'off' }, auto_off_after_secs: null };
+
+function mapPlayback(raw: DeviceResponse['playback']): Playback | null {
+	if (!raw) return null;
+	return {
+		state: raw.state,
+		sinceMs: raw.sinceMs ?? raw.since_ms ?? 0,
+		sourceId: raw.sourceId ?? raw.source_id ?? null
+	};
 }
 
 export function mapDevice(raw: DeviceResponse): LEDDevice {
@@ -83,7 +126,12 @@ export function mapDevice(raw: DeviceResponse): LEDDevice {
 		selectedSource: raw.selectedSource ?? raw.selected_source ?? '',
 		sources: raw.sources ?? [],
 		controlMode: (raw.controlMode ?? raw.control_mode ?? 'follow') as ControlMode,
-		connected: raw.connected
+		connected: raw.connected,
+		noVideo: raw.noVideo ?? raw.no_video ?? DEFAULT_NO_VIDEO,
+		lastAmbientSource: raw.lastAmbientSource ?? raw.last_ambient_source ?? null,
+		smoothing: raw.smoothing ?? 0,
+		gamma: raw.gamma ?? 1,
+		playback: mapPlayback(raw.playback)
 	};
 }
 
@@ -127,12 +175,99 @@ export function setControlMode(id: string, mode: ControlMode): Promise<LEDDevice
 	}).then(mapDevice);
 }
 
+/**
+ * Fire-and-forget control-mode change that survives the page unloading
+ * (closing the tab/app or a full reload), when normal cleanup code never runs.
+ */
+export function setControlModeOnUnload(id: string, mode: ControlMode): void {
+	try {
+		void fetch(`${apiBase()}/api/devices/${id}/control-mode`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ mode }),
+			keepalive: true
+		}).catch(() => {});
+	} catch {
+		// Nothing more we can do while the page is going away.
+	}
+}
+
 export function getHealth(): Promise<{ ok: boolean; onPi: boolean }> {
 	return request('/api/health');
 }
 
 export function listCaptures(): Promise<CaptureView[]> {
 	return request<CaptureView[]>('/api/captures');
+}
+
+/** Cameras the server can see, each with the input using it (if any). */
+export function listCameras(): Promise<CameraView[]> {
+	return request<CameraView[]>('/api/cameras');
+}
+
+/** Add an input; the server opens its camera straight away (409 if the id or camera is taken). */
+export function createCapture(config: CaptureConfig): Promise<void> {
+	return request<void>('/api/captures', { method: 'POST', body: JSON.stringify(config) });
+}
+
+/** Processor/detection changes apply live; camera or fps changes reopen the camera. */
+export function patchCapture(id: string, patch: CapturePatch): Promise<void> {
+	return request<void>(`/api/captures/${encodeURIComponent(id)}`, {
+		method: 'PATCH',
+		body: JSON.stringify(patch)
+	});
+}
+
+/** 409 while a TV mapping still uses the input. */
+export function deleteCapture(id: string): Promise<void> {
+	return request<void>(`/api/captures/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function getCapture(id: string): Promise<CaptureView> {
+	return request<CaptureView>(`/api/captures/${encodeURIComponent(id)}`);
+}
+
+/** Replace a capture's no-signal detection settings (send the whole object). */
+export function patchCaptureDetection(id: string, detection: SignalDetection): Promise<void> {
+	return request<void>(`/api/captures/${encodeURIComponent(id)}`, {
+		method: 'PATCH',
+		body: JSON.stringify({ detection })
+	});
+}
+
+/**
+ * Learn what the capture shows right now as a no-signal screen. Takes about a
+ * second (the server averages ~1 s of frames). 409 when the capture isn't
+ * running or already has 16; 500 when no frames arrive.
+ */
+export function learnNoSignalScreen(id: string, name?: string): Promise<CaptureView> {
+	return request<CaptureView>(`/api/captures/${encodeURIComponent(id)}/fingerprints`, {
+		method: 'POST',
+		body: JSON.stringify(name ? { name } : {})
+	});
+}
+
+export function deleteNoSignalScreen(id: string, index: number): Promise<CaptureView> {
+	return request<CaptureView>(`/api/captures/${encodeURIComponent(id)}/fingerprints/${index}`, {
+		method: 'DELETE'
+	});
+}
+
+export function listAnimationAssets(): Promise<AnimationAsset[]> {
+	return request<AnimationAsset[]>('/api/animation-assets');
+}
+
+/** Upload a PNG animation as raw bytes. The server sanitises the name; same name replaces. */
+export function uploadAnimationAsset(name: string, png: Blob): Promise<AnimationAsset> {
+	return request<AnimationAsset>(`/api/animation-assets?name=${encodeURIComponent(name)}`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'image/png' },
+		body: png
+	});
+}
+
+export function deleteAnimationAsset(name: string): Promise<void> {
+	return request<void>(`/api/animation-assets/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 
 export function getCaptureSamples(id: string): Promise<CaptureSamples> {

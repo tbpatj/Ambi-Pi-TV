@@ -1,49 +1,43 @@
 <script lang="ts">
+	import Button from '$lib/components/input/Button.svelte';
 	import DropDown from '$lib/components/input/DropDown.svelte';
-	import Input from '$lib/components/input/Input.svelte';
 	import InputWrapper from '$lib/components/input/InputWrapper.svelte';
-	import type { LEDDeviceType } from '$lib/types/ledDevice';
-	import { explicitEffect } from '$lib/utils/svelte.svelte';
+	import {
+		LED_TYPE_OPTIONS,
+		firstFreePin,
+		pinConflict,
+		pinDropdownOptions
+	} from '$lib/hardware/pins';
+	import type { LEDDevice, LEDDeviceType } from '$lib/types/ledDevice';
 
 	interface Props {
 		initialPin?: number;
 		initialType?: string;
+		/** Devices already on the Pi, so pins they occupy can't be picked. */
+		otherDevices?: Pick<LEDDevice, 'name' | 'pin'>[];
 		onSubmit: (type: LEDDeviceType, pin: number) => void | Promise<void>;
 	}
 
-	let { onSubmit, initialPin, initialType }: Props = $props();
+	let { onSubmit, initialPin, initialType, otherDevices = [] }: Props = $props();
 
 	let ledStripType = $state(initialType || 'ws2812b');
-	let dataPin = $state<number | null>(initialPin ?? null);
-	let pinError = $state('');
+	// Start on the first pin no other strip is using (normally GPIO 18).
+	// svelte-ignore state_referenced_locally
+	let dataPin = $state<number | null>(initialPin ?? firstFreePin(otherDevices));
 	let submitError = $state('');
 	let submitting = $state(false);
-	let mounted = $state(false);
 
-	// GPIOs the Pi's ws281x driver can use (BCM numbering). Must match
-	// ADDRESSABLE_PINS in ambi-pi-server/src/device/peripheral.rs.
-	const ADDRESSABLE_PINS = [10, 12, 13, 18, 19, 21];
+	const pinOptions = $derived(pinDropdownOptions(otherDevices));
+	const noFreePin = $derived(firstFreePin(otherDevices) === null);
 
-	explicitEffect(
-		() => {
-			if (!mounted) {
-				mounted = true;
-				return;
-			}
-			if (dataPin === null) {
-				pinError = 'Enter a numeric GPIO pin';
-				return;
-			}
-			if (!ADDRESSABLE_PINS.includes(dataPin)) {
-				pinError = `Addressable strips need GPIO ${ADDRESSABLE_PINS.join(', ')}`;
-				return;
-			}
-			pinError = '';
-		},
-		() => [dataPin]
-	);
+	// The device list can arrive after mount; move off a pin that turned out to clash.
+	$effect(() => {
+		if (dataPin === null || pinConflict(dataPin, otherDevices)) {
+			dataPin = firstFreePin(otherDevices);
+		}
+	});
 
-	const canSubmit = $derived(dataPin !== null && pinError === '' && !submitting);
+	const canSubmit = $derived(dataPin !== null && !submitting);
 
 	const handleSubmit = async () => {
 		if (dataPin === null || !canSubmit) return;
@@ -59,83 +53,58 @@
 	};
 </script>
 
-<main class="flex-1 px-4 pb-4">
-	<div class="@container w-full py-4">
+<main class="flex flex-1 flex-col px-4 pb-8">
+	<!-- Illustration: a board with its data line, glowing like the other previews. -->
+	<div class="w-full py-4">
 		<div
-			class="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800/50"
+			class="relative flex aspect-[16/9] w-full items-center justify-center overflow-hidden rounded-2xl bg-slate-900/80"
 		>
 			<div
-				class="absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,#135bec_0%,transparent_70%)] opacity-20"
+				class="absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,#135bec_0%,transparent_65%)] opacity-20"
 			></div>
-			<div
-				class="h-full w-full bg-contain bg-center bg-no-repeat"
-				data-alt="Stylized schematic of a Raspberry Pi board with GPIO pins highlighted"
-				style={`background-image: url("https://lh3.googleusercontent.com/aida-public/AB6AXuA1JpEMDHH8H0GxCkDufQqcg1VuY3CDAzJKMqer6djGZmShLRZnNfvHWzBobua2aQ-aIltPseL2ghoqZYc3l4a66gIyJatqj2fGyLiKfAQ1Y2YAb3mE79CpOGwI7xHo3bvzXlo4174MoToWLxBMoKpZviHodHR-vxwOtPYs2QkVMO_rEaFaZN-kWl6i2_D_mmM3WpIzjutU7pq81EW0NyBg9FEZXLNlpv_I57V3sxyKsnAhyiC9O9AGFpFV7eW2mfr63eC1l7l57w");`}
-			></div>
+			<div class="relative flex items-center gap-3">
+				<span
+					class="bg-primary/15 flex size-16 items-center justify-center rounded-2xl text-blue-300"
+				>
+					<span class="material-symbols-outlined text-[36px]!">developer_board</span>
+				</span>
+				<span class="flex items-center gap-1" aria-hidden="true">
+					{#each [0, 1, 2, 3, 4] as i (i)}
+						<span
+							class="bg-primary size-2 rounded-full shadow-[0_0_8px_rgba(19,91,236,0.8)]"
+							style="opacity: {1 - i * 0.18}"
+						></span>
+					{/each}
+				</span>
+			</div>
+			<span class="absolute bottom-3 font-mono text-[11px] text-slate-500">
+				GPIO {dataPin ?? '—'} → LED data in
+			</span>
 		</div>
 	</div>
-	<h3
-		class="pt-4 text-xl leading-tight font-bold tracking-[-0.015em] text-slate-900 dark:text-white"
-	>
-		Hardware Details
-	</h3>
-	<p class="pt-1 pb-6 text-base leading-normal font-normal text-slate-600 dark:text-slate-400">
-		Specify the hardware configuration for your LED setup. Ensure your power supply matches the
-		total LED requirements.
+	<h1 class="pt-2 pb-2 text-2xl leading-tight font-bold text-white">Hardware details</h1>
+	<p class="pb-6 text-sm leading-relaxed text-slate-400">
+		Tell the Pi which LED type you have and which GPIO pin drives it. Make sure your power supply
+		can handle the whole strip.
 	</p>
 	<div class="space-y-6">
 		<InputWrapper subtext="Select the protocol your LEDs use">
-			<DropDown
-				bind:value={ledStripType}
-				label="Led Strip Type"
-				options={[
-					{ value: 'ws2812b', text: 'WS2812B (NeoPixel)' },
-					{ value: 'ws2811', text: 'WS2811' },
-					{ value: 'sk6812', text: 'SK6812 (RGB)' }
-				]}
-			/>
+			<DropDown bind:value={ledStripType} label="LED strip type" options={LED_TYPE_OPTIONS} />
 		</InputWrapper>
-		<div class="flex flex-col gap-2">
-			<InputWrapper subtext="Standard for WS2812B is GPIO 18 (Pin 12)">
-				<Input
-					bind:value={dataPin}
-					icon="settings_input_component"
-					label="Data Pin"
-					placeholder="e.g. 18 (GPIO18 / Pin 12)"
-					type="number"
-					error={pinError || undefined}
-				/>
-			</InputWrapper>
-		</div>
+		<InputWrapper
+			subtext="The GPIO wired to the strip's data in. GPIO 18 is the usual choice."
+			error={noFreePin
+				? 'Every data pin is taken. The Pi can run one strip on GPIO 10 plus one other.'
+				: undefined}
+		>
+			<DropDown bind:value={dataPin} label="Data pin" options={pinOptions} />
+		</InputWrapper>
 
 		<div class="flex flex-col gap-2">
 			{#if submitError}
-				<p class="text-sm text-red-500">{submitError}</p>
+				<p class="text-center text-sm text-red-400">{submitError}</p>
 			{/if}
-			<button
-				onclick={handleSubmit}
-				disabled={!canSubmit}
-				aria-disabled={!canSubmit}
-				class={`bg-primary shadow-primary/20 flex w-full items-center justify-center gap-2 rounded-xl py-4 font-bold text-white shadow-lg transition-transform hover:bg-blue-600 active:scale-[0.98] ${
-					canSubmit ? '' : 'hover:bg-primary cursor-not-allowed opacity-60'
-				}`}
-			>
-				<span>{submitting ? 'Creating…' : 'Next Step'}</span>
-				<span class="material-symbols-outlined text-sm">arrow_forward</span>
-			</button>
+			<Button onclick={handleSubmit} disabled={!canSubmit} loading={submitting}>Next step</Button>
 		</div>
 	</div>
-
-	<div class="h-4"></div>
 </main>
-<!-- <div
-	class="from-background-light dark:from-background-dark via-background-light dark:via-background-dark fixed right-0 bottom-0 left-0 bg-gradient-to-t to-transparent p-4"
->
-	<button
-		class="bg-primary shadow-primary/20 flex w-full items-center justify-center gap-2 rounded-xl py-4 font-bold text-white shadow-lg transition-transform hover:bg-blue-600 active:scale-[0.98]"
-	>
-		<span>Next Step</span>
-		<span class="material-symbols-outlined text-sm">arrow_forward</span>
-	</button>
-	<div class="h-4"></div>
-</div> -->

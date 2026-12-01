@@ -2,6 +2,7 @@
 	interface Option {
 		text: string;
 		value: any;
+		disabled?: boolean;
 	}
 
 	interface Props {
@@ -25,23 +26,24 @@
 </script>
 
 {#if label}
-	<label class="px-1 text-sm font-semibold text-slate-900 dark:text-white">{label}</label>
+	<label class="px-1 text-sm font-semibold text-white">{label}</label>
 {/if}
 <div class="relative">
 	<select
 		{disabled}
 		bind:value
 		onchange={handleChange}
-		class="focus:ring-primary w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white px-4 py-4 text-slate-900 transition-all outline-none focus:border-transparent focus:ring-2 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-white"
+		aria-label={label}
+		class="focus:ring-primary h-12 w-full cursor-pointer appearance-none truncate rounded-lg bg-slate-800 pr-10 pl-4 text-sm text-white transition-all outline-none focus:ring-2 disabled:cursor-not-allowed disabled:opacity-50"
 	>
 		{#each options as option (option.value)}
-			<option value={option.value} selected={value === option.value}>
+			<option value={option.value} selected={value === option.value} disabled={option.disabled}>
 				{option.text}
 			</option>
 		{/each}
 	</select>
 	<span
-		class="material-symbols-outlined text-primary pointer-events-none absolute top-1/2 right-4 -translate-y-1/2"
+		class="material-symbols-outlined pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[20px]! text-slate-400"
 		>expand_more</span
 	>
 </div>

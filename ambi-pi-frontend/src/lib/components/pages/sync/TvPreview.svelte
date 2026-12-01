@@ -28,7 +28,8 @@
 	 *         <canvas> for pushed frames), with an overlay of the sampled edge
 	 *         regions to compare against what the LEDs show.
 	 */
-	import type { EdgeMapping } from '$lib/types/ledDevice';
+	import type { AspectRatio, EdgeMapping } from '$lib/types/ledDevice';
+	import type { Snippet } from 'svelte';
 
 	interface Props {
 		/** Video input feeding this mapping; for the future video stream. */
@@ -37,9 +38,27 @@
 		mapping?: EdgeMapping[];
 		/** Whether this mapping is the one currently driving the strip. */
 		active?: boolean;
+		/** The input's picture shape; outlines the sampled area on the screen. */
+		aspect?: AspectRatio | null;
+		/** Small control in the screen's top-right corner (e.g. aspect picker). */
+		corner?: Snippet;
 	}
 
-	let { captureId = null, mapping = [], active = false }: Props = $props();
+	let { captureId = null, mapping = [], active = false, aspect = null, corner }: Props = $props();
+
+	/**
+	 * The sampled area as insets (%) of the 16:9 screen, assuming the input
+	 * frame is 16:9 like an HDMI capture. Mirrors the server's picture_inset.
+	 */
+	const SCREEN = 16 / 9;
+	const area = $derived.by(() => {
+		if (!aspect || aspect.width <= 0 || aspect.height <= 0) return null;
+		const target = aspect.width / aspect.height;
+		if (Math.abs(target - SCREEN) < 0.005) return null;
+		return target > SCREEN
+			? { x: 0, y: ((1 - SCREEN / target) / 2) * 100 }
+			: { x: ((1 - target / SCREEN) / 2) * 100, y: 0 };
+	});
 </script>
 
 <div class="relative mx-auto w-full max-w-sm px-6 pt-4 pb-8">
@@ -57,6 +76,17 @@
 	<div
 		class="screen relative flex aspect-video w-full flex-col items-center justify-center overflow-hidden rounded-xl bg-black ring-1 ring-white/10"
 	>
+		{#if area}
+			<!-- The part of the frame the server samples for this aspect ratio. -->
+			<div
+				class="pointer-events-none absolute rounded-sm border border-dashed border-white/20"
+				style="inset: {area.y}% {area.x}%;"
+				aria-hidden="true"
+			></div>
+		{/if}
+		{#if corner}
+			<div class="absolute top-2 right-2">{@render corner()}</div>
+		{/if}
 		<span class="material-symbols-outlined text-[28px]! text-slate-600">tv</span>
 		<p class="mt-1 text-[11px] font-medium text-slate-500">Live preview coming soon</p>
 		{#if captureId}

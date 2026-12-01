@@ -22,97 +22,33 @@
           "decrease": 38.0,
           "power": 3.0
         }
+      },
+      "detection": {
+        "no_signal_fingerprints": [],
+        "builtin_color_bars": true,
+        "match_tolerance": 16,
+        "detect_black": true,
+        "black_threshold": 12,
+        "black_after_ms": 10000,
+        "frozen_after_secs": 300,
+        "enter_after_ms": 2000,
+        "exit_after_ms": 500
       }
     }
   ],
   "devices": [
     {
-      "id": "strip-1",
-      "name": "TV strip",
+      "id": "e09a7639-fbc5-435b-a935-2c45ccae081a",
+      "name": "New LED Device",
       "type": "addressable",
       "protocol": "ws2812b",
       "pin": 18,
       "pins": null,
-      "led_count": 120,
+      "led_count": 19,
       "brightness": 255,
       "powered": true,
       "icon": "tv",
-      "selected_source": "tv-hdmi",
-      "sources": [
-        {
-          "type": "capture",
-          "id": "tv-hdmi",
-          "capture_id": "tv",
-          "mappings": [],
-          "edge_mappings": [
-            {
-              "edge": "bottom",
-              "edge_start": 0.0,
-              "edge_end": 0.5,
-              "led_start": 0,
-              "led_end": 18
-            },
-            {
-              "edge": "bottom",
-              "edge_start": 0.5,
-              "edge_end": 1.0,
-              "led_start": 19,
-              "led_end": 34
-            },
-            {
-              "edge": "top",
-              "edge_start": 0.0,
-              "edge_end": 1.0,
-              "led_start": 38,
-              "led_end": 75
-            },
-            {
-              "edge": "right",
-              "edge_start": 0.0,
-              "edge_end": 1.0,
-              "led_start": 76,
-              "led_end": 97
-            },
-            {
-              "edge": "left",
-              "edge_start": 0.0,
-              "edge_end": 1.0,
-              "led_start": 98,
-              "led_end": 119
-            }
-          ]
-        },
-        {
-          "type": "solid",
-          "id": "solid-red",
-          "color": [
-            255,
-            0,
-            0
-          ],
-          "mappings": [
-            {
-              "led_start": 0,
-              "led_end": 119,
-              "map_start": 0,
-              "map_end": 0
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "ca6043dd-071f-431f-a613-38ccbd96a424",
-      "name": "New LED Device",
-      "type": "addressable",
-      "protocol": "ws2812b",
-      "pin": 10,
-      "pins": null,
-      "led_count": 18,
-      "brightness": 255,
-      "powered": true,
-      "icon": "tv",
-      "selected_source": "solid-white",
+      "selected_source": "sync-tv",
       "sources": [
         {
           "type": "solid",
@@ -123,8 +59,119 @@
             255
           ],
           "mappings": []
+        },
+        {
+          "type": "capture",
+          "id": "sync-tv",
+          "capture_id": "tv",
+          "mappings": [],
+          "edge_mappings": [
+            {
+              "edge": "bottom",
+              "edge_start": 0.0,
+              "edge_end": 0.5,
+              "led_start": 0,
+              "led_end": 2
+            },
+            {
+              "edge": "bottom",
+              "edge_start": 0.5,
+              "edge_end": 1.0,
+              "led_start": 3,
+              "led_end": 5
+            },
+            {
+              "edge": "right",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 6,
+              "led_end": 8
+            },
+            {
+              "edge": "top",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 9,
+              "led_end": 14
+            },
+            {
+              "edge": "left",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 15,
+              "led_end": 18
+            }
+          ]
+        },
+        {
+          "type": "animation",
+          "id": "anim-fire",
+          "effect": {
+            "kind": "fire",
+            "cooling": 98,
+            "sparking": 120
+          },
+          "speed": 1.0,
+          "mappings": []
+        },
+        {
+          "type": "animation",
+          "id": "anim-breathe",
+          "effect": {
+            "kind": "breathe",
+            "color": [
+              166,
+              17,
+              17
+            ],
+            "min": 0
+          },
+          "speed": 1.0,
+          "mappings": []
+        },
+        {
+          "type": "animation",
+          "id": "anim-gradient",
+          "effect": {
+            "kind": "gradient",
+            "colors": [
+              [
+                255,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                255
+              ]
+            ],
+            "scroll": false
+          },
+          "speed": 1.0,
+          "mappings": []
+        },
+        {
+          "type": "animation",
+          "id": "anim-rainbow",
+          "effect": {
+            "kind": "rainbow",
+            "spread": 1.0
+          },
+          "speed": 1.0,
+          "mappings": []
         }
-      ]
+      ],
+      "no_video": {
+        "action": {
+          "kind": "source",
+          "id": "solid-white"
+        },
+        "auto_off_after_secs": 900
+      },
+      "last_ambient_source": "anim-rainbow",
+      "smoothing": 0.0,
+      "gamma": 1.0
     }
   ]
 }

@@ -35,6 +35,7 @@ impl FrameProcessor {
             (config.sample_size.x, config.sample_size.y),
             (config.padding.x, config.padding.y),
         );
+        self.p.aspect_ratio = config.aspect_ratio;
         self.deadzone_processor.set_parameters(
             config.deadzone.threshold,
             config.deadzone.decrease,
@@ -46,8 +47,17 @@ impl FrameProcessor {
         SampleLayout::from_iterations(self.p.iterations.x, self.p.iterations.y)
     }
 
+    /// Edge samples then deadzone, in one go.
     pub fn process_frame(&self, frame: &BufferReader) -> Vec<Rgb<u8>> {
-        let mut edge_samples: Vec<Rgb<u8>> = vec![
+        let mut samples = self.edge_samples(frame);
+        self.apply_deadzone(&mut samples);
+        samples
+    }
+
+    /// Raw edge samples (Top, Bottom, Left, Right), before the deadzone step.
+    /// Signal detection and fingerprint learning look at these.
+    pub fn edge_samples(&self, frame: &BufferReader) -> Vec<Rgb<u8>> {
+        [
             edge_type::EdgeType::Top,
             edge_type::EdgeType::Bottom,
             edge_type::EdgeType::Left,
@@ -55,10 +65,11 @@ impl FrameProcessor {
         ]
         .par_iter()
         .flat_map(|edge_type| edge_processor::EdgeProcessor::new(edge_type).process(frame, &self.p))
-        .collect();
+        .collect()
+    }
 
-        self.deadzone_processor.process(&mut edge_samples);
-        edge_samples
+    pub fn apply_deadzone(&self, samples: &mut [Rgb<u8>]) {
+        self.deadzone_processor.process(samples);
     }
 }
 

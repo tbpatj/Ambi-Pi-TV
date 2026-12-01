@@ -32,18 +32,16 @@
 
 	const variantClasses = {
 		primary: 'bg-primary hover:bg-blue-600 text-white shadow-lg shadow-primary/20',
-		secondary:
-			'bg-slate-200 hover:bg-slate-300 text-slate-900 dark:bg-[#232f48] dark:text-white dark:hover:bg-[#2d3b5a]',
-		danger: 'bg-red-500 hover:bg-red-600 text-white shadow-lg shadow-red-500/20',
-		ghost: 'bg-transparent hover:bg-gray-100 text-gray-900',
-		outline:
-			'bg-transparent border-2 border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-400'
+		secondary: 'bg-slate-800 hover:bg-slate-700 text-white',
+		danger: 'bg-red-500/10 hover:bg-red-500/20 text-red-400',
+		ghost: 'bg-transparent hover:bg-white/5 text-slate-300',
+		outline: 'bg-transparent border border-slate-700 hover:bg-white/5 text-slate-300'
 	};
 
 	const sizeClasses = {
-		sm: 'px-3 py-2 text-sm',
-		md: 'px-4 py-3 text-base',
-		lg: 'px-6 py-4 text-lg font-bold'
+		sm: 'h-9 px-3 text-sm font-semibold',
+		md: 'h-12 px-4 text-sm font-semibold',
+		lg: 'h-14 px-6 text-base font-bold'
 	};
 
 	const baseClasses =
@@ -51,8 +49,8 @@
 
 	const disabledHoverClasses = {
 		primary: 'disabled:hover:bg-primary',
-		secondary: 'disabled:hover:bg-slate-200 dark:disabled:hover:bg-[#232f48]',
-		danger: 'disabled:hover:bg-red-500',
+		secondary: 'disabled:hover:bg-slate-800',
+		danger: 'disabled:hover:bg-red-500/10',
 		ghost: 'disabled:hover:bg-transparent',
 		outline: 'disabled:hover:bg-transparent'
 	};
@@ -65,13 +63,13 @@
 <button {type} disabled={disabled || loading} {onclick} class={buttonClasses} {...rest}>
 	{#if loading}
 		<Spinner
-			color={variant === 'secondary' ? 'primary' : 'white'}
+			color={variant === 'primary' ? 'white' : 'primary'}
 			width="20px"
 			height="20px"
 			lineWidth="2px"
 		/>
 	{:else if icon}
-		<span class="material-symbols-outlined text-sm">{icon}</span>
+		<span class="material-symbols-outlined text-[18px]! leading-none">{icon}</span>
 	{/if}
 	{@render children?.()}
 </button>

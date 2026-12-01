@@ -27,7 +27,7 @@
 				? 'cursor-pointer hover:opacity-80'
 				: ''} {isActive
 				? 'bg-primary h-2 w-10 shadow-[0_0_10px_rgba(19,91,236,0.5)]'
-				: 'h-2 w-2 bg-slate-300 dark:bg-[#324467]'}"
+				: 'h-2 w-2 bg-slate-700'}"
 			aria-label="Go to step {stepNum}"
 		></button>
 	{/each}

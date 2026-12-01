@@ -8,12 +8,16 @@
 	import PinConfigSection from '$lib/components/pages/add-device/PinConfigSection.svelte';
 	import { deviceStore } from '$lib/stores/deviceStore';
 	import type { LEDDeviceType } from '$lib/types/ledDevice';
+	import { onMount } from 'svelte';
 
 	let step = $state(1);
+
+	// Load existing devices so the pin dropdown can rule out taken pins.
+	onMount(() => void deviceStore.refresh().catch(() => {}));
 	let sections = [
-		{ title: 'Pin Configuration', completed: false },
-		{ title: 'Led Sizing', completed: false },
-		{ title: 'Finalizing', completed: false },
+		{ title: 'Pin configuration', completed: false },
+		{ title: 'LED sizing', completed: false },
+		{ title: 'Orientation', completed: false },
 		{ title: 'Success', completed: false }
 	];
 
@@ -77,13 +81,12 @@
 	};
 </script>
 
-<div
-	class="bg-background-light dark:bg-background-dark group/design-root relative mx-auto flex h-screen w-full max-w-md flex-col"
->
+<div class="bg-background-dark relative mx-auto flex min-h-screen w-full max-w-md flex-col">
 	<BreadCrumb onBack={handleBack} title={sections?.[step - 1]?.title} />
 	<DotProgress currentStep={step} totalSteps={sections?.length} />
 	{#if step === 1}
 		<PinConfigSection
+			otherDevices={Object.values($deviceStore.ledDevices).filter((d) => d.id !== deviceId)}
 			initialPin={dataPin ?? undefined}
 			initialType={ledType ?? undefined}
 			onSubmit={createDraft}

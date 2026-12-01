@@ -26,14 +26,50 @@ export interface EdgeMapping {
 	led_end: number;
 }
 
+export type RGB = [number, number, number];
+
+/** What an animation source draws. All fields optional; the server fills defaults. */
+export type AnimationEffect =
+	| { kind: 'rainbow'; spread?: number }
+	| { kind: 'breathe'; color?: RGB; min?: number }
+	| { kind: 'pulse'; color?: RGB }
+	| { kind: 'fire'; cooling?: number; sparking?: number }
+	| { kind: 'gradient'; colors?: RGB[]; scroll?: boolean }
+	| { kind: 'image'; asset?: string; interpolate?: boolean };
+
+export type EffectKind = AnimationEffect['kind'];
+
 export interface SourceConfig {
 	id: string;
 	type: 'capture' | 'solid' | 'animation';
 	capture_id?: string;
 	animation_id?: string;
-	color?: [number, number, number];
+	color?: RGB;
+	/** Animation sources: what to draw. */
+	effect?: AnimationEffect;
+	/** Animation sources: playback rate, 1 = normal (0–100). */
+	speed?: number;
 	mappings?: LedMapping[];
 	edge_mappings?: EdgeMapping[];
+}
+
+/** What a strip shows while its capture has no video. */
+export type NoVideoAction = { kind: 'off' } | { kind: 'source'; id: string } | { kind: 'last' };
+
+export interface NoVideoConfig {
+	action: NoVideoAction;
+	/** Go dark this long after the fallback starts. `null` = never. */
+	auto_off_after_secs: number | null;
+}
+
+export type PlaybackState = 'syncing' | 'no_video_fallback' | 'auto_off' | 'source' | 'manual';
+
+/** What the strip is drawing right now (server-side, updated every tick). */
+export interface Playback {
+	state: PlaybackState;
+	sinceMs: number;
+	/** Source being drawn, or null when dark / manual. */
+	sourceId: string | null;
 }
 
 export interface LEDDevice {
@@ -50,6 +86,14 @@ export interface LEDDevice {
 	sources: SourceConfig[];
 	controlMode: ControlMode;
 	connected: boolean;
+	noVideo: NoVideoConfig;
+	/** Last non-capture source the user selected (server-maintained). */
+	lastAmbientSource: string | null;
+	/** 0 = off, up to 0.99. */
+	smoothing: number;
+	/** 1 = off; ~2.2 suits WS281x. */
+	gamma: number;
+	playback: Playback | null;
 	animation?: LEDAnimation | null;
 }
 
@@ -82,6 +126,9 @@ export interface DevicePatch {
 	ledCount?: number;
 	protocol?: LEDDeviceType;
 	icon?: string;
+	noVideo?: NoVideoConfig;
+	smoothing?: number;
+	gamma?: number;
 }
 
 export function brightnessToPercent(value: number): number {
@@ -103,18 +150,117 @@ export type CaptureSampleLayout = {
 	right_end: number;
 };
 
+export interface Xy {
+	x: number;
+	y: number;
+}
+
+/** Darkens dim samples so near-black areas don't glow (server `DeadzoneConfig`). */
+export interface DeadzoneConfig {
+	threshold: number;
+	decrease: number;
+	power: number;
+}
+
+/** Shape of the picture inside the frame, e.g. 2.39 × 1 for a letterboxed film. */
+export interface AspectRatio {
+	width: number;
+	height: number;
+}
+
+/** How a capture samples the frame edges. PATCHed as a whole object. */
+export interface ProcessorConfig {
+	/** Samples along the top/bottom (x) and left/right (y) edges. */
+	iterations: Xy;
+	/** Size in pixels of the patch each sample averages. */
+	sample_size: Xy;
+	/** Inset in pixels from the frame edge. */
+	padding: Xy;
+	/** Missing on older servers. */
+	deadzone?: DeadzoneConfig;
+	/** Only the centred area of this shape is sampled; `null`/missing = full frame. */
+	aspect_ratio?: AspectRatio | null;
+}
+
+/** What `POST /api/captures` takes. */
+export interface CaptureConfig {
+	id: string;
+	camera_index: number;
+	/** The camera's OS name; the server opens the camera by this name. */
+	camera_name?: string | null;
+	fps: number;
+	processor: ProcessorConfig;
+	detection?: SignalDetection;
+}
+
+export interface CapturePatch {
+	/** Without `camera_name`, the saved name is cleared. */
+	camera_index?: number;
+	camera_name?: string;
+	fps?: number;
+	processor?: ProcessorConfig;
+	detection?: SignalDetection;
+}
+
+/** A camera the server's OS can see; `capture_id` is the input using it. */
+export interface CameraView {
+	index: number;
+	name: string;
+	description: string;
+	capture_id: string | null;
+}
+
 /** A configured video input (camera / capture card) and whether it's running. */
 export interface CaptureView {
 	id: string;
 	camera_index: number;
+	/** `null` on inputs saved before cameras were remembered by name. */
+	camera_name?: string | null;
 	fps: number;
-	processor: {
-		iterations: { x: number; y: number };
-		sample_size: { x: number; y: number };
-		padding: { x: number; y: number };
-	};
+	processor: ProcessorConfig;
 	live: boolean;
 	layout: CaptureSampleLayout;
+	detection?: SignalDetection;
+	signal?: SignalStatus;
+}
+
+/** A learned no-signal screen: the average colour of each edge's samples. */
+export interface NoSignalFingerprint {
+	name: string;
+	top: RGB[];
+	bottom: RGB[];
+	left: RGB[];
+	right: RGB[];
+}
+
+/** How a capture decides there's no video. PATCHed as a whole object. */
+export interface SignalDetection {
+	no_signal_fingerprints: NoSignalFingerprint[];
+	builtin_color_bars: boolean;
+	match_tolerance: number;
+	detect_black: boolean;
+	black_threshold: number;
+	/** Missing on older servers. */
+	black_after_ms?: number;
+	/** `null` = frozen-picture detection off. */
+	frozen_after_secs: number | null;
+	enter_after_ms: number;
+	exit_after_ms: number;
+}
+
+export type SignalReason = 'stale' | 'fingerprint' | 'black' | 'frozen';
+
+export interface SignalStatus {
+	state: 'live' | 'no_signal';
+	reason: SignalReason | null;
+	since_ms: number;
+}
+
+/** A custom PNG animation: each row a frame, each column a strip position. */
+export interface AnimationAsset {
+	name: string;
+	width: number;
+	height: number;
 }
 
 /** Latest processed edge colours for a capture. */
@@ -122,4 +268,5 @@ export interface CaptureSamples {
 	samples: [number, number, number][] | null;
 	layout: CaptureSampleLayout;
 	live: boolean;
+	signal?: SignalStatus;
 }

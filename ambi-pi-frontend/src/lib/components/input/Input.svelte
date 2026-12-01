@@ -61,7 +61,7 @@
 </script>
 
 {#if label}
-	<label class="px-1 text-sm font-semibold text-slate-900 dark:text-white">
+	<label class="px-1 text-sm font-semibold text-white">
 		{label}
 		{#if required}
 			<span class="text-red-500">*</span>
@@ -77,22 +77,21 @@
 		bind:value
 		oninput={handleInput}
 		onchange={handleChange}
-		class="focus:ring-primary w-full rounded-xl border px-4 py-4 text-slate-900 transition-all outline-none placeholder:text-slate-400 focus:border-transparent focus:ring-2 disabled:cursor-not-allowed disabled:opacity-50 dark:placeholder:text-slate-600 [&::-webkit-inner-spin-button]:hidden [&::-webkit-outer-spin-button]:hidden {isValid
-			? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 dark:text-white'
-			: 'border-red-500 bg-red-50 text-red-900 dark:border-red-600 dark:bg-red-900/20 dark:text-red-400'} {icon
-			? 'pr-12'
-			: ''}"
+		class="focus:ring-primary h-12 w-full rounded-lg px-4 text-sm text-white transition-all outline-none placeholder:text-slate-500 focus:ring-2 disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:hidden [&::-webkit-outer-spin-button]:hidden {isValid &&
+		!error
+			? 'bg-slate-800'
+			: 'bg-red-500/10 ring-1 ring-red-500/60'} {icon ? 'pr-12' : ''}"
 	/>
 	{#if icon}
 		<span
-			class="material-symbols-outlined text-primary pointer-events-none absolute top-1/2 right-4 -translate-y-1/2 select-none"
+			class="material-symbols-outlined pointer-events-none absolute top-1/2 right-4 -translate-y-1/2 text-[20px]! text-slate-400 select-none"
 		>
 			{icon}
 		</span>
 	{/if}
 </div>
 {#if error}
-	<p class="px-1 text-sm font-medium text-red-600 dark:text-red-400">{error}</p>
+	<p class="px-1 text-xs font-medium text-red-400">{error}</p>
 {:else if !isValid && regex}
-	<p class="px-1 text-sm font-medium text-amber-600 dark:text-amber-400">Invalid format</p>
+	<p class="px-1 text-xs font-medium text-amber-300">Invalid format</p>
 {/if}

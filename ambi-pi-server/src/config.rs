@@ -58,6 +58,32 @@ impl Default for DeadzoneConfig {
     }
 }
 
+/// Shape of the picture inside the captured frame, e.g. 2.39 × 1 for a
+/// letterboxed film. Only the centred area of this shape is sampled.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct AspectRatio {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl AspectRatio {
+    pub fn validate(&self) -> AppResult<()> {
+        let ok = self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.0
+            && self.height > 0.0
+            && (0.2..=10.0).contains(&(self.width / self.height));
+        if ok {
+            Ok(())
+        } else {
+            Err(AppError::Invalid(
+                "aspect_ratio: width and height must be positive, with a ratio between 1:5 and 10:1"
+                    .into(),
+            ))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProcessorConfig {
     pub iterations: Xy<i32>,
@@ -65,6 +91,9 @@ pub struct ProcessorConfig {
     pub padding: Xy<i32>,
     #[serde(default)]
     pub deadzone: DeadzoneConfig,
+    /// `null` = sample the full frame.
+    #[serde(default)]
+    pub aspect_ratio: Option<AspectRatio>,
 }
 
 impl ProcessorConfig {
@@ -74,6 +103,75 @@ impl ProcessorConfig {
             sample_size: Xy { x: 40, y: 40 },
             padding: Xy { x: 0, y: 0 },
             deadzone: DeadzoneConfig::default(),
+            aspect_ratio: None,
+        }
+    }
+}
+
+/// A remembered "there is no picture" screen (e.g. a capture card's own
+/// "No Signal" splash), stored per edge so it survives changes to the number
+/// of samples: each edge is resampled by position before comparing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Fingerprint {
+    pub name: String,
+    pub top: Vec<[u8; 3]>,
+    pub bottom: Vec<[u8; 3]>,
+    pub left: Vec<[u8; 3]>,
+    pub right: Vec<[u8; 3]>,
+}
+
+impl Fingerprint {
+    pub fn edge(&self, edge: EdgeType) -> &[[u8; 3]] {
+        match edge {
+            EdgeType::Top => &self.top,
+            EdgeType::Bottom => &self.bottom,
+            EdgeType::Left => &self.left,
+            EdgeType::Right => &self.right,
+        }
+    }
+}
+
+/// Most fingerprints a capture may hold; keeps per-frame matching trivial.
+pub const MAX_FINGERPRINTS: usize = 16;
+
+/// How a capture decides the TV is showing "no video". Runs on the raw edge
+/// samples, before the deadzone step. See `web_capture::signal`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SignalDetection {
+    /// Learned "no signal" screens (see `POST /api/captures/{id}/fingerprints`).
+    pub no_signal_fingerprints: Vec<Fingerprint>,
+    /// Also match the built-in 8-colour test bars.
+    pub builtin_color_bars: bool,
+    /// Max mean absolute per-channel difference for a fingerprint match.
+    pub match_tolerance: u8,
+    pub detect_black: bool,
+    /// Mean luma (0-255) of all edge samples below which the frame is "black".
+    pub black_threshold: u8,
+    /// A black frame must persist this long before switching (longer than
+    /// `enter_after_ms` so dark film scenes don't trigger the fallback).
+    pub black_after_ms: u32,
+    /// Samples unchanged for this long count as no signal. `null` = off.
+    pub frozen_after_secs: Option<u32>,
+    /// A no-signal condition must hold this long before switching.
+    pub enter_after_ms: u32,
+    /// Live frames must persist this long before switching back.
+    pub exit_after_ms: u32,
+}
+
+impl Default for SignalDetection {
+    fn default() -> Self {
+        Self {
+            no_signal_fingerprints: Vec::new(),
+            builtin_color_bars: true,
+            match_tolerance: 16,
+            detect_black: true,
+            black_threshold: 12,
+            black_after_ms: 10_000,
+            frozen_after_secs: Some(300),
+            enter_after_ms: 2000,
+            exit_after_ms: 500,
         }
     }
 }
@@ -81,16 +179,55 @@ impl ProcessorConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CaptureConfig {
     pub id: String,
+    /// Camera number when the input was set up. With `camera_name`, only a
+    /// tie-breaker: the camera is found by name each time it's opened.
     pub camera_index: u32,
+    /// The camera's OS name. `null` (older configs) opens by number only.
+    #[serde(default)]
+    pub camera_name: Option<String>,
     pub fps: u32,
     pub processor: ProcessorConfig,
+    /// No-signal detection settings. Also accepted as `signal` on input.
+    #[serde(default, alias = "signal")]
+    pub detection: SignalDetection,
+}
+
+impl CaptureConfig {
+    pub fn validate(&self) -> AppResult<()> {
+        if let Some(aspect) = &self.processor.aspect_ratio {
+            aspect.validate()?;
+        }
+        let fingerprints = &self.detection.no_signal_fingerprints;
+        if fingerprints.len() > MAX_FINGERPRINTS {
+            return Err(AppError::Invalid(format!(
+                "capture '{}': at most {MAX_FINGERPRINTS} fingerprints",
+                self.id
+            )));
+        }
+        for fp in fingerprints {
+            for edge in [&fp.top, &fp.bottom, &fp.left, &fp.right] {
+                if edge.len() > 4096 {
+                    return Err(AppError::Invalid(format!(
+                        "capture '{}': fingerprint '{}' has too many samples",
+                        self.id, fp.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CapturePatch {
+    /// Changing the camera number without `camera_name` clears the saved name.
     pub camera_index: Option<u32>,
+    pub camera_name: Option<String>,
     pub fps: Option<u32>,
     pub processor: Option<ProcessorConfig>,
+    /// Replaces the whole detection config. Also accepted as `signal`.
+    #[serde(default, alias = "signal")]
+    pub detection: Option<SignalDetection>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -144,12 +281,106 @@ pub enum SourceConfig {
         #[serde(default)]
         mappings: Vec<LedMapping>,
     },
+    /// A generated effect. Old configs with only `animation_id` still load
+    /// (as a default rainbow); unknown effect kinds also fall back to rainbow.
     Animation {
         id: String,
-        animation_id: String,
+        #[serde(default, deserialize_with = "lenient_effect")]
+        effect: Effect,
+        /// Playback rate; 1.0 = normal.
+        #[serde(default = "default_speed")]
+        speed: f32,
         #[serde(default)]
         mappings: Vec<LedMapping>,
     },
+}
+
+fn default_speed() -> f32 {
+    1.0
+}
+
+fn default_spread() -> f32 {
+    1.0
+}
+
+fn default_white() -> [u8; 3] {
+    [255, 255, 255]
+}
+
+fn default_cooling() -> u8 {
+    55
+}
+
+fn default_sparking() -> u8 {
+    120
+}
+
+fn default_gradient() -> Vec<[u8; 3]> {
+    vec![[255, 0, 0], [0, 0, 255]]
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// What an animation source draws. Rendered by `device::effects`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Effect {
+    /// Rainbow cycling over time; `spread` = how many rainbows fit on the strip.
+    Rainbow {
+        #[serde(default = "default_spread")]
+        spread: f32,
+    },
+    /// Sine brightness between `min` and full.
+    Breathe {
+        #[serde(default = "default_white")]
+        color: [u8; 3],
+        #[serde(default)]
+        min: u8,
+    },
+    /// Sharp attack, slow decay, repeating.
+    Pulse {
+        #[serde(default = "default_white")]
+        color: [u8; 3],
+    },
+    /// Classic heat-array fire (Fire2012).
+    Fire {
+        #[serde(default = "default_cooling")]
+        cooling: u8,
+        #[serde(default = "default_sparking")]
+        sparking: u8,
+    },
+    /// Multi-stop gradient across the strip, optionally scrolling.
+    Gradient {
+        #[serde(default = "default_gradient")]
+        colors: Vec<[u8; 3]>,
+        #[serde(default)]
+        scroll: bool,
+    },
+    /// PNG animation: each row a frame, each column a position on the strip.
+    Image {
+        #[serde(default)]
+        asset: String,
+        #[serde(default = "default_true")]
+        interpolate: bool,
+    },
+}
+
+impl Default for Effect {
+    fn default() -> Self {
+        Self::Rainbow { spread: 1.0 }
+    }
+}
+
+/// Parse an effect, falling back to the default instead of failing the whole
+/// config when it is missing, malformed or of an unknown kind.
+fn lenient_effect<'de, D>(deserializer: D) -> Result<Effect, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl SourceConfig {
@@ -157,6 +388,10 @@ impl SourceConfig {
         match self {
             Self::Capture { id, .. } | Self::Solid { id, .. } | Self::Animation { id, .. } => id,
         }
+    }
+
+    pub fn is_capture(&self) -> bool {
+        matches!(self, Self::Capture { .. })
     }
 
     pub fn mappings(&self) -> &[LedMapping] {
@@ -204,6 +439,31 @@ fn default_icon() -> String {
     "tv".into()
 }
 
+fn default_gamma() -> f32 {
+    1.0
+}
+
+/// What a capture-following device shows while its capture has no video.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoVideoAction {
+    /// Go dark.
+    #[default]
+    Off,
+    /// Play one of this device's non-capture sources.
+    Source { id: String },
+    /// Play `last_ambient_source` (the last non-capture source selected), else off.
+    Last,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct NoVideoConfig {
+    pub action: NoVideoAction,
+    /// Go dark this long after the fallback starts, until video returns. `null` = never.
+    pub auto_off_after_secs: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeviceConfig {
     pub id: String,
@@ -227,6 +487,19 @@ pub struct DeviceConfig {
     pub selected_source: String,
     #[serde(default)]
     pub sources: Vec<SourceConfig>,
+    #[serde(default)]
+    pub no_video: NoVideoConfig,
+    /// Last non-capture source that was selected; used by `NoVideoAction::Last`.
+    #[serde(default)]
+    pub last_ambient_source: Option<String>,
+    /// Temporal smoothing of capture-driven pixels: share of the previous
+    /// value kept each tick (0 = off, 0.5 = gentle, 0.9 = very slow). Max 0.99.
+    #[serde(default)]
+    pub smoothing: f32,
+    /// Output gamma (1.0 = unchanged). ~2.2 makes WS281x colours look more
+    /// like the screen.
+    #[serde(default = "default_gamma")]
+    pub gamma: f32,
 }
 
 impl DeviceConfig {
@@ -281,13 +554,75 @@ impl DeviceConfig {
                 }
             }
         }
+        for source in &self.sources {
+            if let SourceConfig::Animation { speed, .. } = source
+                && (!speed.is_finite() || !(0.0..=100.0).contains(speed))
+            {
+                return Err(AppError::Invalid(format!(
+                    "source '{}' on device '{}': speed must be between 0 and 100",
+                    source.id(),
+                    self.id
+                )));
+            }
+        }
         if !self.sources.is_empty() && self.source(&self.selected_source).is_none() {
             return Err(AppError::Invalid(format!(
                 "selected_source '{}' not found on device '{}'",
                 self.selected_source, self.id
             )));
         }
+        if let NoVideoAction::Source { id } = &self.no_video.action {
+            match self.source(id) {
+                Some(source) if !source.is_capture() => {}
+                Some(_) => {
+                    return Err(AppError::Invalid(format!(
+                        "device '{}': no-video source '{id}' must not be a capture source",
+                        self.id
+                    )));
+                }
+                None => {
+                    return Err(AppError::Invalid(format!(
+                        "device '{}': no-video source '{id}' not found",
+                        self.id
+                    )));
+                }
+            }
+        }
+        if !self.smoothing.is_finite() || !(0.0..=0.99).contains(&self.smoothing) {
+            return Err(AppError::Invalid(format!(
+                "device '{}': smoothing must be between 0 and 0.99",
+                self.id
+            )));
+        }
+        if !self.gamma.is_finite() || !(0.1..=5.0).contains(&self.gamma) {
+            return Err(AppError::Invalid(format!(
+                "device '{}': gamma must be between 0.1 and 5",
+                self.id
+            )));
+        }
         Ok(())
+    }
+
+    /// Drop references to sources that no longer exist (after a source list
+    /// change) instead of rejecting the change, and remember the selected
+    /// source as the last ambient one when it is not a capture.
+    pub fn reconcile_source_refs(&mut self) {
+        if let NoVideoAction::Source { id } = &self.no_video.action
+            && self.source(id).is_none_or(|s| s.is_capture())
+        {
+            self.no_video.action = NoVideoAction::Off;
+        }
+        if let Some(last) = &self.last_ambient_source
+            && self.source(last).is_none_or(|s| s.is_capture())
+        {
+            self.last_ambient_source = None;
+        }
+        if self
+            .source(&self.selected_source)
+            .is_some_and(|s| !s.is_capture())
+        {
+            self.last_ambient_source = Some(self.selected_source.clone());
+        }
     }
 
     /// The ws281x peripheral this strip uses, if it is addressable on a valid pin.
@@ -394,6 +729,10 @@ pub struct DevicePatch {
     pub led_count: Option<u32>,
     pub protocol: Option<LedProtocol>,
     pub icon: Option<String>,
+    #[serde(alias = "no_video")]
+    pub no_video: Option<NoVideoConfig>,
+    pub smoothing: Option<f32>,
+    pub gamma: Option<f32>,
 }
 
 impl DevicePatch {
@@ -419,8 +758,10 @@ impl AppConfig {
             captures: vec![CaptureConfig {
                 id: "tv".into(),
                 camera_index: 0,
+                camera_name: None,
                 fps: 30,
                 processor: ProcessorConfig::default_tv(),
+                detection: SignalDetection::default(),
             }],
             devices: vec![DeviceConfig {
                 id: "strip-1".into(),
@@ -457,6 +798,10 @@ impl AppConfig {
                         }],
                     },
                 ],
+                no_video: NoVideoConfig::default(),
+                last_ambient_source: None,
+                smoothing: 0.0,
+                gamma: 1.0,
             }],
         }
     }
@@ -535,6 +880,7 @@ impl AppConfig {
         let mut capture_ids = std::collections::HashSet::new();
         let mut camera_indexes = std::collections::HashSet::new();
         for capture in &self.captures {
+            capture.validate()?;
             if !capture_ids.insert(capture.id.as_str()) {
                 return Err(AppError::Conflict(format!(
                     "duplicate capture id '{}'",
@@ -616,7 +962,7 @@ impl CreateDeviceRequest {
             .first()
             .map(|source| source.id().to_string())
             .unwrap_or_default();
-        DeviceConfig {
+        let mut config = DeviceConfig {
             id: self.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             name: self.name.unwrap_or_else(|| "New LED Device".into()),
             device_type: DeviceKind::Addressable,
@@ -629,7 +975,13 @@ impl CreateDeviceRequest {
             icon: self.icon.unwrap_or_else(default_icon),
             selected_source,
             sources,
-        }
+            no_video: NoVideoConfig::default(),
+            last_ambient_source: None,
+            smoothing: 0.0,
+            gamma: 1.0,
+        };
+        config.reconcile_source_refs();
+        config
     }
 }
 
@@ -650,11 +1002,147 @@ mod tests {
         let text = include_str!("../config.json");
         let config: AppConfig = serde_json::from_str(text).unwrap();
         config.validate().unwrap();
-        assert_eq!(config.captures[0].id, "tv");
-        assert_eq!(config.devices[0].selected_source, "tv-hdmi");
-        assert_eq!(config.devices[0].sources.len(), 2);
-        assert_eq!(config.devices[0].protocol, LedProtocol::Ws2812b);
-        assert_eq!(config.devices[0].icon, "tv");
+        // The file is the user's live config, so only check it loads and
+        // that the new fields default sensibly.
+        assert!(!config.captures.is_empty());
+        assert_eq!(config.captures[0].detection, SignalDetection::default());
+        for device in &config.devices {
+            assert_eq!(device.gamma, 1.0);
+            assert_eq!(device.smoothing, 0.0);
+        }
+    }
+
+    /// A config from before signal detection / animations / no-video existed.
+    const OLD_CONFIG: &str = r#"{
+        "captures": [{
+            "id": "tv", "camera_index": 0, "fps": 30,
+            "processor": {
+                "iterations": { "x": 60, "y": 40 },
+                "sample_size": { "x": 40, "y": 40 },
+                "padding": { "x": 0, "y": 0 }
+            }
+        }],
+        "devices": [{
+            "id": "d1", "name": "Strip", "type": "addressable", "pin": 18,
+            "led_count": 30, "selected_source": "anim",
+            "sources": [
+                { "type": "capture", "id": "sync", "capture_id": "tv" },
+                { "type": "animation", "id": "anim", "animation_id": "breathe" },
+                { "type": "solid", "id": "red", "color": [255, 0, 0] }
+            ]
+        }]
+    }"#;
+
+    #[test]
+    fn old_config_without_new_fields_loads_with_defaults() {
+        let config: AppConfig = serde_json::from_str(OLD_CONFIG).unwrap();
+        config.validate().unwrap();
+        let capture = &config.captures[0];
+        assert_eq!(capture.detection, SignalDetection::default());
+        assert_eq!(capture.detection.frozen_after_secs, Some(300));
+        assert!(capture.detection.builtin_color_bars);
+        let device = &config.devices[0];
+        assert_eq!(device.no_video, NoVideoConfig::default());
+        assert_eq!(device.no_video.action, NoVideoAction::Off);
+        assert_eq!(device.last_ambient_source, None);
+        assert_eq!(device.gamma, 1.0);
+        assert_eq!(device.smoothing, 0.0);
+        // Old-style animation source maps to a default rainbow.
+        match device.source("anim").unwrap() {
+            SourceConfig::Animation {
+                effect,
+                speed,
+                mappings,
+                ..
+            } => {
+                assert_eq!(*effect, Effect::Rainbow { spread: 1.0 });
+                assert_eq!(*speed, 1.0);
+                assert!(mappings.is_empty());
+            }
+            other => panic!("expected animation, got {other:?}"),
+        }
+        // Round-trips in the new format.
+        let back: AppConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(back, config);
+    }
+
+    #[test]
+    fn effects_parse_with_defaults_and_unknown_kinds_fall_back() {
+        let parse = |json: &str| -> SourceConfig { serde_json::from_str(json).unwrap() };
+        let effect = |s: SourceConfig| match s {
+            SourceConfig::Animation { effect, .. } => effect,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            effect(parse(
+                r#"{"type":"animation","id":"a","effect":{"kind":"fire"}}"#
+            )),
+            Effect::Fire {
+                cooling: 55,
+                sparking: 120
+            }
+        );
+        assert_eq!(
+            effect(parse(
+                r#"{"type":"animation","id":"a","effect":{"kind":"breathe","color":[1,2,3]}}"#
+            )),
+            Effect::Breathe {
+                color: [1, 2, 3],
+                min: 0
+            }
+        );
+        assert_eq!(
+            effect(parse(
+                r#"{"type":"animation","id":"a","effect":{"kind":"image","asset":"breathe"}}"#
+            )),
+            Effect::Image {
+                asset: "breathe".into(),
+                interpolate: true
+            }
+        );
+        assert_eq!(
+            effect(parse(
+                r#"{"type":"animation","id":"a","effect":{"kind":"sparkles"}}"#
+            )),
+            Effect::default()
+        );
+        let speed = match parse(r#"{"type":"animation","id":"a","speed":2.5}"#) {
+            SourceConfig::Animation { speed, .. } => speed,
+            _ => unreachable!(),
+        };
+        assert_eq!(speed, 2.5);
+    }
+
+    #[test]
+    fn detection_accepts_signal_alias_and_partial_fields() {
+        let capture: CaptureConfig = serde_json::from_str(
+            r#"{"id":"tv","camera_index":0,"fps":30,
+                "processor":{"iterations":{"x":4,"y":2},"sample_size":{"x":1,"y":1},"padding":{"x":0,"y":0}},
+                "signal":{"detect_black":false,"frozen_after_secs":null}}"#,
+        )
+        .unwrap();
+        assert!(!capture.detection.detect_black);
+        assert_eq!(capture.detection.frozen_after_secs, None);
+        assert_eq!(capture.detection.match_tolerance, 16);
+        assert_eq!(capture.detection.black_after_ms, 10_000);
+        let patch: CapturePatch = serde_json::from_str(r#"{"detection":{}}"#).unwrap();
+        assert_eq!(patch.detection, Some(SignalDetection::default()));
+    }
+
+    #[test]
+    fn no_video_source_must_be_a_non_capture_source() {
+        let mut config: AppConfig = serde_json::from_str(OLD_CONFIG).unwrap();
+        let device = &mut config.devices[0];
+        device.no_video.action = NoVideoAction::Source { id: "red".into() };
+        assert!(device.validate_sources().is_ok());
+        device.no_video.action = NoVideoAction::Source { id: "sync".into() };
+        assert!(device.validate_sources().is_err());
+        device.no_video.action = NoVideoAction::Source { id: "gone".into() };
+        assert!(device.validate_sources().is_err());
+        device.reconcile_source_refs();
+        assert_eq!(device.no_video.action, NoVideoAction::Off);
+        assert_eq!(device.last_ambient_source.as_deref(), Some("anim"));
     }
 
     #[test]
@@ -867,5 +1355,43 @@ mod tests {
             device.validate_sources(),
             Err(AppError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn aspect_ratio_defaults_to_full_frame_and_is_validated() {
+        let raw = r#"{"iterations":{"x":60,"y":40},"sample_size":{"x":40,"y":40},"padding":{"x":0,"y":0}}"#;
+        let processor: ProcessorConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(processor.aspect_ratio, None);
+
+        let mut capture = CaptureConfig {
+            id: "tv".into(),
+            camera_index: 0,
+            camera_name: None,
+            fps: 30,
+            processor: ProcessorConfig::default_tv(),
+            detection: SignalDetection::default(),
+        };
+        capture.processor.aspect_ratio = Some(AspectRatio {
+            width: 2.39,
+            height: 1.0,
+        });
+        assert!(capture.validate().is_ok());
+        capture.processor.aspect_ratio = Some(AspectRatio {
+            width: 0.0,
+            height: 9.0,
+        });
+        assert!(capture.validate().is_err());
+        capture.processor.aspect_ratio = Some(AspectRatio {
+            width: 100.0,
+            height: 1.0,
+        });
+        assert!(capture.validate().is_err());
+    }
+
+    #[test]
+    fn capture_without_camera_name_loads_as_none() {
+        let raw = r#"{"id":"tv","camera_index":0,"fps":30,"processor":{"iterations":{"x":60,"y":40},"sample_size":{"x":40,"y":40},"padding":{"x":0,"y":0}}}"#;
+        let capture: CaptureConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(capture.camera_name, None);
     }
 }

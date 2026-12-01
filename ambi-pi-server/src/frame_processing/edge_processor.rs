@@ -22,12 +22,14 @@ impl EdgeProcessor {
 
     /// Top-left corners of the first and last sample box on this edge.
     ///
-    /// Boxes sit flush against the frame (inset only by `padding`) on every
-    /// side, so the four edges are symmetric: the first box starts at
-    /// `padding` and the last box ends at `size - padding`.
+    /// Boxes sit flush against the picture area (the frame minus any
+    /// aspect-ratio bars, inset by `padding`) on every side, so the four edges
+    /// are symmetric: the first box starts at `inset + padding` and the last
+    /// box ends at `size - inset - padding`. Pixels outside are never read.
     fn get_start_and_end(&self, size: Vec2<i32>, p: &ProcessorParams) -> (Vec2<i32>, Vec2<i32>) {
-        let start_p = p.padding;
-        let end_p = size - p.padding - p.sample_size;
+        let inset = p.picture_inset(size) + p.padding;
+        let start_p = inset;
+        let end_p = size - inset - p.sample_size;
         match self.edge {
             EdgeType::Top => (
                 Vec2::new(start_p.x, start_p.y),
@@ -475,5 +477,79 @@ mod tests {
         let frame = BufferReader::new(&data, W, H);
         let samples = EdgeProcessor::new(&EdgeType::Top).process(&frame, &params(1));
         assert_eq!(samples, vec![Rgb([0, 255, 0])]);
+    }
+
+    fn with_aspect(iterations: i32, width: f32, height: f32) -> ProcessorParams {
+        let mut p = params(iterations);
+        p.aspect_ratio = Some(crate::config::AspectRatio { width, height });
+        p
+    }
+
+    #[test]
+    fn picture_inset_letterbox_and_pillarbox() {
+        let frame = Vec2::new(W as i32, H as i32); // 100 x 60 (5:3)
+        // Wider picture (2.5:1) -> 40px tall, 10px bars top and bottom.
+        let inset = with_aspect(5, 2.5, 1.0).picture_inset(frame);
+        assert_eq!((inset.x, inset.y), (0, 10));
+        // Square picture -> 60px wide, 20px bars left and right.
+        let inset = with_aspect(5, 1.0, 1.0).picture_inset(frame);
+        assert_eq!((inset.x, inset.y), (20, 0));
+        // Same shape as the frame -> no bars; none set -> no bars.
+        let inset = with_aspect(5, 5.0, 3.0).picture_inset(frame);
+        assert_eq!((inset.x, inset.y), (0, 0));
+        let inset = params(5).picture_inset(frame);
+        assert_eq!((inset.x, inset.y), (0, 0));
+    }
+
+    #[test]
+    fn letterboxed_picture_skips_the_bars() {
+        // Black 10px bars top and bottom, red picture between.
+        let data = frame_with(|_, y| {
+            if !(10..H - 10).contains(&y) {
+                [0, 0, 0]
+            } else {
+                [255, 0, 0]
+            }
+        });
+        let frame = BufferReader::new(&data, W, H);
+        let red = Rgb([255, 0, 0]);
+        let full = EdgeProcessor::new(&EdgeType::Top).process(&frame, &params(5));
+        assert!(full.iter().all(|s| *s == Rgb([0, 0, 0])), "{full:?}");
+        let p = with_aspect(5, 2.5, 1.0);
+        for edge in [
+            EdgeType::Top,
+            EdgeType::Bottom,
+            EdgeType::Left,
+            EdgeType::Right,
+        ] {
+            let samples = EdgeProcessor::new(&edge).process(&frame, &p);
+            assert!(samples.iter().all(|s| *s == red), "{edge:?}: {samples:?}");
+        }
+    }
+
+    #[test]
+    fn pillarboxed_picture_skips_the_bars() {
+        // Black 20px bars left and right, green picture between.
+        let data = frame_with(|x, _| {
+            if !(20..W - 20).contains(&x) {
+                [0, 0, 0]
+            } else {
+                [0, 255, 0]
+            }
+        });
+        let frame = BufferReader::new(&data, W, H);
+        let p = with_aspect(5, 1.0, 1.0);
+        for edge in [
+            EdgeType::Top,
+            EdgeType::Bottom,
+            EdgeType::Left,
+            EdgeType::Right,
+        ] {
+            let samples = EdgeProcessor::new(&edge).process(&frame, &p);
+            assert!(
+                samples.iter().all(|s| *s == Rgb([0, 255, 0])),
+                "{edge:?}: {samples:?}"
+            );
+        }
     }
 }

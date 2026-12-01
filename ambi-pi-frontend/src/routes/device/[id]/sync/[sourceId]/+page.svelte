@@ -2,19 +2,32 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { deleteSyncSource } from '$lib/calibration/sources';
+	import { STATUS_STYLES, mappingStatus } from '$lib/calibration/status';
 	import { createSyncSourceState } from '$lib/calibration/syncSourceState.svelte';
 	import BreadCrumb from '$lib/components/layout/BreadCrumb.svelte';
+	import SettingRow from '$lib/components/layout/SettingRow.svelte';
+	import AspectRatioSelect from '$lib/components/pages/input/AspectRatioSelect.svelte';
 	import TvPreview from '$lib/components/pages/sync/TvPreview.svelte';
+	import { deviceStore } from '$lib/stores/deviceStore';
 	import { onMount } from 'svelte';
 
 	const deviceId = $derived(page.params.id ?? '');
 	const sourceId = $derived(page.params.sourceId ?? '');
 	const sync = createSyncSourceState(() => ({ deviceId, sourceId }));
-	onMount(() => void sync.load());
 
-	const active = $derived(
-		sync.device?.selectedSource === sourceId && sync.device?.controlMode === 'follow'
-	);
+	// Playback (syncing / no video / auto-off) changes on its own, so refresh
+	// every few seconds while the page is visible.
+	onMount(() => {
+		void sync.load();
+		const timer = setInterval(() => {
+			if (!document.hidden) void deviceStore.refresh().catch(() => {});
+		}, 3000);
+		return () => clearInterval(timer);
+	});
+
+	/** Syncing only when this mapping is selected AND there's video. */
+	const status = $derived(mappingStatus(sync.device, sourceId));
+	const active = $derived(status.tone === 'live');
 	const base = $derived(`/device/${deviceId}/sync/${encodeURIComponent(sourceId)}`);
 
 	const items = $derived([
@@ -35,8 +48,40 @@
 			label: 'Select source',
 			detail: `Video input: ${sync.source?.capture_id ?? '—'}`,
 			href: `${base}/input`
+		},
+		{
+			icon: 'signal_disconnected',
+			label: 'No-signal detection',
+			detail: 'When to treat the input as off',
+			href: `${base}/signal`
 		}
 	]);
+
+	// Smoothing applies to TV sync on this strip (the server only smooths
+	// capture frames). The slider keeps a local value while dragging.
+	let smoothingDraft = $state(0);
+	let draggingSmoothing = false;
+	let savingSmoothing = $state(false);
+	let smoothingError = $state('');
+	$effect(() => {
+		const smoothing = sync.device?.smoothing;
+		if (smoothing !== undefined && !draggingSmoothing) smoothingDraft = smoothing;
+	});
+	const commitSmoothing = async () => {
+		draggingSmoothing = false;
+		const device = sync.device;
+		if (!device || smoothingDraft === device.smoothing) return;
+		savingSmoothing = true;
+		smoothingError = '';
+		try {
+			await deviceStore.patch(device.id, { smoothing: smoothingDraft });
+		} catch (error) {
+			smoothingError = error instanceof Error ? error.message : 'Could not save';
+			smoothingDraft = device.smoothing;
+		} finally {
+			savingSmoothing = false;
+		}
+	};
 
 	// Delete asks for a second tap instead of a modal.
 	let confirmingDelete = $state(false);
@@ -71,7 +116,18 @@
 			{sync.loaded ? 'This mapping no longer exists.' : 'Loading…'}
 		</p>
 	{:else}
-		<TvPreview captureId={sync.source.capture_id} mapping={sync.source.edge_mappings} {active} />
+		<TvPreview
+			captureId={sync.source.capture_id}
+			mapping={sync.source.edge_mappings}
+			{active}
+			aspect={sync.capture?.processor.aspect_ratio}
+		>
+			{#snippet corner()}
+				{#if sync.capture}
+					<AspectRatioSelect capture={sync.capture} onSaved={() => void sync.loadCaptures()} />
+				{/if}
+			{/snippet}
+		</TvPreview>
 
 		<div class="flex items-center justify-between px-4 pb-4">
 			<div class="min-w-0">
@@ -79,12 +135,12 @@
 				<p class="truncate font-mono text-[11px] text-slate-500">{sourceId}</p>
 			</div>
 			<span
-				class="flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium {active
-					? 'bg-emerald-500/10 text-emerald-300'
-					: 'bg-slate-800 text-slate-400'}"
+				class="flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium {STATUS_STYLES[
+					status.tone
+				].box}"
 			>
-				<span class="size-1.5 rounded-full {active ? 'bg-emerald-400' : 'bg-slate-500'}"></span>
-				{active ? 'Syncing' : 'Not active'}
+				<span class="size-1.5 rounded-full {STATUS_STYLES[status.tone].dot}"></span>
+				{status.label}
 			</span>
 		</div>
 
@@ -109,6 +165,33 @@
 						<span class="material-symbols-outlined text-[20px]! text-slate-500">chevron_right</span>
 					</a>
 				{/each}
+			</div>
+
+			<div class="mt-3 overflow-hidden rounded-2xl bg-slate-900/80">
+				<SettingRow
+					icon="blur_linear"
+					label="Smoothing"
+					detail="Eases sudden colour changes"
+					error={smoothingError}
+				>
+					<span class="font-mono text-sm text-slate-400"
+						>{smoothingDraft === 0 ? 'Off' : smoothingDraft.toFixed(2)}</span
+					>
+				</SettingRow>
+				<div class="px-4 pb-3.5">
+					<input
+						type="range"
+						min="0"
+						max="0.9"
+						step="0.05"
+						bind:value={smoothingDraft}
+						oninput={() => (draggingSmoothing = true)}
+						onchange={commitSmoothing}
+						disabled={savingSmoothing}
+						aria-label="Smoothing"
+						class="accent-primary h-2 w-full"
+					/>
+				</div>
 			</div>
 
 			<div class="mt-auto pt-8">

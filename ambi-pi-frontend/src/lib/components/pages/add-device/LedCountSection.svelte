@@ -69,46 +69,38 @@
 			</InputWrapper> -->
 
 <!-- Progress Bar -->
-<main class="flex flex-1 flex-col px-6 py-4">
-	<!-- Visual Illustration Container -->
-	<div
-		class="relative mt-4 mb-8 flex aspect-video w-full items-center justify-center overflow-hidden rounded-xl border border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800/50"
-	>
+<main class="flex flex-1 flex-col px-4 pb-8">
+	<!-- TV with the strip lit white behind it -->
+	<div class="relative mx-auto mt-6 mb-10 w-full max-w-[280px]">
 		<div
-			class="from-primary absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] via-transparent to-transparent opacity-20"
+			class="pointer-events-none absolute inset-0 rounded-xl"
+			style="box-shadow: 0 0 40px 8px rgb(255 255 255 / 0.25), 0 0 90px 20px rgb(255 255 255 / 0.08);"
+			aria-hidden="true"
 		></div>
-		<div class="z-10 flex flex-col items-center">
-			<span class="material-symbols-outlined text-primary mb-2 text-6xl">tv_gen</span>
-			<div class="flex gap-1">
-				<div class="bg-primary h-1.5 w-1.5 animate-pulse rounded-full"></div>
-				<div class="bg-primary h-1.5 w-1.5 animate-pulse rounded-full delay-75"></div>
-				<div class="bg-primary h-1.5 w-1.5 animate-pulse rounded-full delay-150"></div>
+		<div
+			class="relative flex aspect-video w-full flex-col items-center justify-center rounded-xl bg-black ring-1 ring-white/10"
+		>
+			<span class="material-symbols-outlined text-[36px]! text-slate-600">tv</span>
+			<div class="mt-2 flex gap-1" aria-hidden="true">
+				<div class="size-1.5 animate-pulse rounded-full bg-white/70"></div>
+				<div class="size-1.5 animate-pulse rounded-full bg-white/70 delay-75"></div>
+				<div class="size-1.5 animate-pulse rounded-full bg-white/70 delay-150"></div>
 			</div>
 		</div>
-		<img
-			alt="TV backlight ambient glow"
-			class="absolute inset-0 h-full w-full object-cover opacity-40 mix-blend-overlay"
-			data-alt="Abstract glowing lights behind a television screen"
-			src="https://lh3.googleusercontent.com/aida-public/AB6AXuAtKeMwVuf_x-IHJk_1mr1M1KKvDQyzXRB0aJPM8uXGiMI50JKpBie6ur5Pjar872NLXE_gCAHc_4rk90i_Dwe80ez3LL5Yx6j786cKgwuOGF5YqffCUgIJyec7_WL_9LHsLLiA2s2VDWH8wc-k7zqiBKVJwllI5Z9GmF4xEb2_3lowJa3XHzZqKIeCxHL1TRWKs30puSFM1j4NEuRx8bbuvLhUGMqNmH6fx-7T10vrEIOa-kvXAAVjGKNX4rK1hNXBVR7mzO2YnA"
-		/>
 	</div>
 	<!-- Headline -->
-	<h1
-		class="pb-3 text-center text-3xl leading-tight font-bold tracking-tight text-slate-900 dark:text-white"
-	>
+	<h1 class="pb-2 text-center text-2xl leading-tight font-bold text-white">
 		Are all your LEDs lit up?
 	</h1>
 	<!-- Body Text -->
-	<p
-		class="mx-auto max-w-xs pb-8 text-center text-base leading-relaxed font-normal text-slate-600 dark:text-slate-400"
-	>
+	<p class="mx-auto max-w-xs pb-8 text-center text-sm leading-relaxed text-slate-400">
 		Your Raspberry Pi has sent a signal to illuminate the entire strip. Look behind your TV now.
 	</p>
 	<!-- Button Group -->
 	{#if previewError}
-		<p class="mb-4 text-center text-sm text-red-500">{previewError}</p>
+		<p class="mb-4 text-center text-sm text-red-400">{previewError}</p>
 	{/if}
-	<div class="mb-10 flex flex-col gap-4">
+	<div class="mb-10 flex flex-col gap-3">
 		<Button onclick={handleGlowing} loading={ledRequestLoading} variant="primary"
 			>Yes, all are glowing</Button
 		>
@@ -117,9 +109,9 @@
 		>
 	</div>
 	<!-- Manual Input Section -->
-	<div class="mt-auto border-t border-slate-200 pt-6 dark:border-slate-800">
+	<div class="mt-auto rounded-2xl bg-slate-900/80 p-4">
 		<div class="flex flex-col gap-4">
-			<InputWrapper label="Manual Led Count" collapsable subtext="">
+			<InputWrapper label="Manual LED count" collapsable subtext="">
 				<div class="flex flex-col gap-4">
 					<Input
 						bind:value={ledCount}
@@ -137,5 +129,3 @@
 		</div>
 	</div>
 </main>
-<!-- Footer Spacer for iOS home indicator -->
-<div class="bg-background-light dark:bg-background-dark h-8"></div>

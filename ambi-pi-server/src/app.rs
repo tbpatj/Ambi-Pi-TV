@@ -1,17 +1,24 @@
+use crate::animation_assets::{self, AssetCache, AssetInfo};
 use crate::config::{
     AppConfig, CaptureConfig, CapturePatch, CreateDeviceRequest, DeviceConfig, DeviceKind,
-    DevicePatch, LedProtocol, RgbPins, SourceConfig, check_peripheral_conflicts,
+    DevicePatch, LedProtocol, MAX_FINGERPRINTS, NoVideoConfig, RgbPins, SourceConfig,
+    check_peripheral_conflicts,
 };
-use crate::device::strip::{ControlMode, LedStrip};
+use crate::device::playback::PlaybackState;
+use crate::device::strip::{ControlMode, LedStrip, TickContext};
 use crate::error::{AppError, AppResult};
 use crate::frame_processing::{FrameProcessor, SampleLayout};
 use crate::platform;
-use crate::web_capture::{CaptureCommand, CaptureResults, CaptureSlot, WebCapture};
+use crate::web_capture::signal::{SignalReason, SignalState, SignalStatus};
+use crate::web_capture::{
+    self as web_capture, CaptureCommand, CaptureResults, CaptureSlot, LearnRequest, WebCapture,
+};
 use image::Rgb;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 /// Shared live state.
 ///
@@ -23,10 +30,13 @@ use std::sync::Mutex;
 ///   race each other while the tick keeps running.
 /// - `saver` serialises config writes. Saves happen after `inner` is released;
 ///   a version number makes sure the newest config always ends up on disk.
+/// - `asset_ops` serialises animation asset uploads/deletes (file I/O happens
+///   without `inner`; only the decoded-image cache update takes it).
 pub struct AppState {
     inner: Mutex<Inner>,
     capture_ops: Mutex<()>,
     saver: Mutex<SaverState>,
+    asset_ops: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -49,6 +59,9 @@ struct Inner {
     captures: HashMap<String, CaptureSlot>,
     devices: HashMap<String, LedStrip>,
     on_pi: bool,
+    assets_dir: PathBuf,
+    /// Decoded animation PNGs by name; read by the tick.
+    assets: AssetCache,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,17 +77,67 @@ pub struct CaptureSnapshot {
     pub samples: Option<Vec<[u8; 3]>>,
     /// Layout of `samples` (from the frame itself when there is one).
     pub layout: SampleLayout,
-    /// Whether the camera thread is running.
+    /// Whether the camera is open and delivering frames to a capture thread.
     pub live: bool,
+    pub signal: SignalView,
+}
+
+/// Runtime "is there video" status of a capture.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct SignalView {
+    pub state: SignalState,
+    pub reason: Option<SignalReason>,
+    /// Milliseconds since `state` last changed.
+    pub since_ms: u64,
+}
+
+impl SignalView {
+    fn from_status(status: SignalStatus, now: Instant) -> Self {
+        Self {
+            state: status.state,
+            reason: status.reason,
+            since_ms: now.saturating_duration_since(status.since).as_millis() as u64,
+        }
+    }
+
+    fn not_running() -> Self {
+        Self {
+            state: SignalState::NoSignal,
+            reason: Some(SignalReason::Stale),
+            since_ms: 0,
+        }
+    }
 }
 
 /// A configured capture plus its runtime status, for listing input sources.
+/// The config (including `detection`) is flattened in; `signal` is runtime.
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureView {
     #[serde(flatten)]
     pub config: CaptureConfig,
     pub live: bool,
     pub layout: SampleLayout,
+    pub signal: SignalView,
+}
+
+/// A camera the OS reports; `capture_id` is the input using it, if any.
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraView {
+    pub index: u32,
+    pub name: String,
+    pub description: String,
+    pub capture_id: Option<String>,
+}
+
+/// Runtime playback status of a device (see [`PlaybackState`]).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackView {
+    pub state: PlaybackState,
+    /// Milliseconds since `state` last changed.
+    pub since_ms: u64,
+    /// The source currently drawn (`null` when dark or in manual control).
+    pub source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +173,12 @@ pub struct DeviceView {
     pub sources: Vec<SourceConfig>,
     pub control_mode: ControlMode,
     pub connected: bool,
+    pub no_video: NoVideoConfig,
+    pub last_ambient_source: Option<String>,
+    pub smoothing: f32,
+    pub gamma: f32,
+    /// `null` when the device has no running strip.
+    pub playback: Option<PlaybackView>,
 }
 
 impl AppState {
@@ -124,6 +193,15 @@ impl AppState {
             }
         );
 
+        let assets_dir = animation_assets::assets_dir_for(&config_path);
+        let assets = animation_assets::load_dir(&assets_dir).unwrap_or_else(|err| {
+            eprintln!(
+                "animations directory {} unavailable: {err}",
+                assets_dir.display()
+            );
+            AssetCache::new()
+        });
+
         let mut inner = Inner {
             config_path,
             config: config.clone(),
@@ -131,10 +209,14 @@ impl AppState {
             captures: HashMap::new(),
             devices: HashMap::new(),
             on_pi,
+            assets_dir,
+            assets,
         };
 
+        // At startup a missing camera is retried in the background (e.g. the
+        // capture card is plugged in after boot); API adds fail fast instead.
         for capture in &config.captures {
-            match start_capture(capture) {
+            match start_capture(capture, true) {
                 Ok(slot) => {
                     inner.captures.insert(capture.id.clone(), slot);
                 }
@@ -151,6 +233,7 @@ impl AppState {
             inner: Mutex::new(inner),
             capture_ops: Mutex::new(()),
             saver: Mutex::new(SaverState::default()),
+            asset_ops: Mutex::new(()),
         })
     }
 
@@ -188,7 +271,11 @@ impl AppState {
     }
 
     pub fn tick(&self) -> AppResult<()> {
-        self.lock()?.tick();
+        self.tick_at(Instant::now())
+    }
+
+    pub fn tick_at(&self, now: Instant) -> AppResult<()> {
+        self.lock()?.tick(now);
         Ok(())
     }
 
@@ -202,7 +289,7 @@ impl AppState {
     pub fn add_capture(&self, config: CaptureConfig) -> AppResult<()> {
         let _ops = self.lock_capture_ops()?;
         self.lock()?.ensure_unique_capture(&config, None)?;
-        let slot = start_capture(&config)?;
+        let slot = start_capture(&config, false)?;
         self.mutate(|inner| {
             inner.captures.insert(config.id.clone(), slot);
             inner.config.captures.push(config);
@@ -218,6 +305,23 @@ impl AppState {
             if inner.config.capture(id).is_none() {
                 return Err(AppError::NotFound(format!("capture '{id}' not found")));
             }
+            let users: Vec<&str> = inner
+                .config
+                .devices
+                .iter()
+                .filter(|device| {
+                    device.sources.iter().any(|source| {
+                        matches!(source, SourceConfig::Capture { capture_id, .. } if capture_id == id)
+                    })
+                })
+                .map(|device| device.name.as_str())
+                .collect();
+            if !users.is_empty() {
+                return Err(AppError::Conflict(format!(
+                    "capture '{id}' is used by a TV mapping on {}; delete those mappings first",
+                    users.join(", ")
+                )));
+            }
             inner.config.captures.retain(|capture| capture.id != id);
             inner.mark_dirty();
             Ok(inner.captures.remove(id))
@@ -231,15 +335,21 @@ impl AppState {
     /// the new camera fails to open, the previous one is restarted.
     pub fn update_capture(&self, id: &str, patch: CapturePatch) -> AppResult<()> {
         let _ops = self.lock_capture_ops()?;
-        let respawn = patch.camera_index.is_some() || patch.fps.is_some();
+        let respawn =
+            patch.camera_index.is_some() || patch.camera_name.is_some() || patch.fps.is_some();
 
         if !respawn {
             return self.mutate(|inner| {
                 let (_, next) = inner.plan_capture_update(id, &patch)?;
-                if let (Some(processor), Some(slot)) = (patch.processor, inner.captures.get(id)) {
-                    let _ = slot
-                        .commands
-                        .send(CaptureCommand::UpdateProcessor(processor));
+                if let Some(slot) = inner.captures.get(id) {
+                    if let Some(processor) = patch.processor {
+                        let _ = slot
+                            .commands
+                            .send(CaptureCommand::UpdateProcessor(processor));
+                    }
+                    if let Some(detection) = patch.detection {
+                        let _ = slot.commands.send(CaptureCommand::UpdateSignal(detection));
+                    }
                 }
                 inner.commit_capture(id, next);
                 Ok(())
@@ -255,14 +365,14 @@ impl AppState {
         // Release the old camera before opening (possibly the same) device again.
         drop(old_slot);
 
-        match start_capture(&next) {
+        match start_capture(&next, false) {
             Ok(slot) => self.mutate(|inner| {
                 inner.captures.insert(id.to_string(), slot);
                 inner.commit_capture(id, next);
                 Ok(())
             }),
             Err(err) => {
-                match start_capture(&current) {
+                match start_capture(&current, true) {
                     Ok(slot) => {
                         self.lock()?.captures.insert(id.to_string(), slot);
                     }
@@ -349,8 +459,157 @@ impl AppState {
         self.lock()?.capture_samples(id)
     }
 
+    /// Cameras the OS reports, each with the capture that uses it (if any).
+    /// Probing runs without the state lock.
+    pub fn list_cameras(&self) -> AppResult<Vec<CameraView>> {
+        let detected = web_capture::detect_cameras()
+            .map_err(|err| AppError::Capture(format!("could not list cameras: {err}")))?;
+        let detected_for_match = detected.clone();
+        let inner = self.lock()?;
+        Ok(detected
+            .into_iter()
+            .map(|camera| CameraView {
+                capture_id: inner
+                    .config
+                    .captures
+                    .iter()
+                    .find(|c| match &c.camera_name {
+                        Some(name) => {
+                            web_capture::pick_camera(&detected_for_match, name, c.camera_index)
+                                == Some(camera.index)
+                        }
+                        None => c.camera_index == camera.index,
+                    })
+                    .map(|c| c.id.clone()),
+                index: camera.index,
+                name: camera.name,
+                description: camera.description,
+            })
+            .collect())
+    }
+
     pub fn list_captures(&self) -> AppResult<Vec<CaptureView>> {
         Ok(self.lock()?.list_captures())
+    }
+
+    pub fn capture_view(&self, id: &str) -> AppResult<CaptureView> {
+        self.lock()?.capture_view(id)
+    }
+
+    /// Average ~1 s of raw frames from the capture into a new no-signal
+    /// fingerprint and save it. Waits for the capture thread with no locks
+    /// held; the render loop keeps running.
+    pub fn learn_fingerprint(&self, id: &str, name: Option<String>) -> AppResult<CaptureView> {
+        let (commands, fps) = {
+            let inner = self.lock()?;
+            let capture = inner
+                .config
+                .capture(id)
+                .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
+            if capture.detection.no_signal_fingerprints.len() >= MAX_FINGERPRINTS {
+                return Err(AppError::Conflict(format!(
+                    "capture '{id}' already has {MAX_FINGERPRINTS} fingerprints"
+                )));
+            }
+            let slot = inner
+                .captures
+                .get(id)
+                .ok_or_else(|| AppError::Conflict(format!("capture '{id}' is not running")))?;
+            (slot.commands.clone(), capture.fps)
+        };
+
+        let (reply, result) = mpsc::channel();
+        commands
+            .send(CaptureCommand::LearnFingerprint(LearnRequest {
+                frames: fps.clamp(10, 30),
+                timeout: Duration::from_millis(2000),
+                reply,
+            }))
+            .map_err(|_| AppError::Conflict(format!("capture '{id}' is not running")))?;
+        let mut fingerprint = result
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| AppError::Capture("timed out waiting for frames".into()))?
+            .map_err(AppError::Conflict)?;
+
+        let _ops = self.lock_capture_ops()?;
+        self.mutate(|inner| {
+            let capture = inner
+                .config
+                .capture_mut(id)
+                .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
+            let list = &mut capture.detection.no_signal_fingerprints;
+            if list.len() >= MAX_FINGERPRINTS {
+                return Err(AppError::Conflict(format!(
+                    "capture '{id}' already has {MAX_FINGERPRINTS} fingerprints"
+                )));
+            }
+            fingerprint.name = name
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("No signal {}", list.len() + 1));
+            list.push(fingerprint);
+            inner.push_detection(id);
+            inner.mark_dirty();
+            inner.capture_view(id)
+        })
+    }
+
+    pub fn delete_fingerprint(&self, id: &str, index: usize) -> AppResult<CaptureView> {
+        let _ops = self.lock_capture_ops()?;
+        self.mutate(|inner| {
+            let capture = inner
+                .config
+                .capture_mut(id)
+                .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
+            let list = &mut capture.detection.no_signal_fingerprints;
+            if index >= list.len() {
+                return Err(AppError::NotFound(format!(
+                    "fingerprint {index} not found on capture '{id}'"
+                )));
+            }
+            list.remove(index);
+            inner.push_detection(id);
+            inner.mark_dirty();
+            inner.capture_view(id)
+        })
+    }
+
+    pub fn list_assets(&self) -> AppResult<Vec<AssetInfo>> {
+        Ok(animation_assets::list(&self.lock()?.assets))
+    }
+
+    /// Validate, store and cache a PNG animation (replacing one of the same name).
+    pub fn upload_asset(&self, raw_name: &str, bytes: &[u8]) -> AppResult<AssetInfo> {
+        let name = animation_assets::sanitize_name(raw_name).ok_or_else(|| {
+            AppError::Invalid("name must contain at least one of a-z 0-9 _ -".into())
+        })?;
+        let image = animation_assets::decode_png(bytes)?;
+        let info = AssetInfo {
+            name: name.clone(),
+            width: image.width,
+            height: image.height,
+        };
+        let _ops = self.asset_ops.lock().map_err(|_| AppError::Poisoned)?;
+        let dir = self.lock()?.assets_dir.clone();
+        animation_assets::write_asset(&dir, &name, bytes)?;
+        self.lock()?.assets.insert(name, Arc::new(image));
+        Ok(info)
+    }
+
+    pub fn delete_asset(&self, raw_name: &str) -> AppResult<()> {
+        let not_found = || AppError::NotFound(format!("animation '{raw_name}' not found"));
+        let name = animation_assets::sanitize_name(raw_name).ok_or_else(not_found)?;
+        let _ops = self.asset_ops.lock().map_err(|_| AppError::Poisoned)?;
+        let dir = {
+            let inner = self.lock()?;
+            if !inner.assets.contains_key(&name) {
+                return Err(not_found());
+            }
+            inner.assets_dir.clone()
+        };
+        animation_assets::delete_asset(&dir, &name)?;
+        self.lock()?.assets.remove(&name);
+        Ok(())
     }
 
     pub fn on_pi(&self) -> AppResult<bool> {
@@ -373,14 +632,28 @@ impl Inner {
         }
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self, now: Instant) {
         let results: HashMap<String, CaptureResults> = self
             .captures
             .iter()
             .map(|(id, slot)| (id.clone(), slot.results.clone()))
             .collect();
+        let ctx = TickContext {
+            now,
+            captures: &results,
+            assets: &self.assets,
+        };
         for strip in self.devices.values_mut() {
-            strip.tick(&results);
+            strip.tick(&ctx);
+        }
+    }
+
+    /// Send a capture's current detection config to its thread.
+    fn push_detection(&self, id: &str) {
+        if let (Some(capture), Some(slot)) = (self.config.capture(id), self.captures.get(id)) {
+            let _ = slot
+                .commands
+                .send(CaptureCommand::UpdateSignal(capture.detection.clone()));
         }
     }
 
@@ -446,6 +719,7 @@ impl Inner {
     }
 
     fn ensure_unique_capture(&self, config: &CaptureConfig, except: Option<&str>) -> AppResult<()> {
+        config.validate()?;
         if except != Some(config.id.as_str())
             && self
                 .config
@@ -516,12 +790,18 @@ impl Inner {
         let mut next = current.clone();
         if let Some(camera_index) = patch.camera_index {
             next.camera_index = camera_index;
+            next.camera_name = patch.camera_name.clone();
+        } else if let Some(camera_name) = &patch.camera_name {
+            next.camera_name = Some(camera_name.clone());
         }
         if let Some(fps) = patch.fps {
             next.fps = fps;
         }
         if let Some(processor) = patch.processor.clone() {
             next.processor = processor;
+        }
+        if let Some(detection) = patch.detection.clone() {
+            next.detection = detection;
         }
         self.ensure_unique_capture(&next, Some(id))?;
         Ok((current, next))
@@ -606,6 +886,18 @@ impl Inner {
         }
         if let Some(icon) = patch.icon {
             next.icon = icon;
+        }
+        if let Some(smoothing) = patch.smoothing {
+            next.smoothing = smoothing;
+        }
+        if let Some(gamma) = patch.gamma {
+            next.gamma = gamma;
+        }
+        // Drop references to removed sources and track the last ambient
+        // source; an explicit `no_video` is then validated strictly.
+        next.reconcile_source_refs();
+        if let Some(no_video) = patch.no_video {
+            next.no_video = no_video;
         }
         next.validate_sources()?;
         self.ensure_unique_device(&next, Some(id))?;
@@ -711,6 +1003,7 @@ impl Inner {
     fn capture_snapshot(&self, capture: &CaptureConfig) -> CaptureSnapshot {
         let slot = self.captures.get(&capture.id);
         let frame = slot.and_then(|slot| slot.results.latest());
+        let now = Instant::now();
         CaptureSnapshot {
             layout: frame.as_ref().map(|f| f.layout).unwrap_or_else(|| {
                 SampleLayout::from_iterations(
@@ -719,7 +1012,10 @@ impl Inner {
                 )
             }),
             samples: frame.map(|f| f.samples.iter().map(|pixel| pixel.0).collect()),
-            live: slot.is_some(),
+            live: slot.is_some_and(|slot| slot.results.camera_open()),
+            signal: slot
+                .map(|slot| SignalView::from_status(slot.results.signal_at(now), now))
+                .unwrap_or_else(SignalView::not_running),
         }
     }
 
@@ -735,15 +1031,37 @@ impl Inner {
         self.config
             .captures
             .iter()
-            .map(|capture| {
-                let snapshot = self.capture_snapshot(capture);
-                CaptureView {
-                    config: capture.clone(),
-                    live: snapshot.live,
-                    layout: snapshot.layout,
-                }
-            })
+            .map(|capture| self.to_capture_view(capture))
             .collect()
+    }
+
+    fn capture_view(&self, id: &str) -> AppResult<CaptureView> {
+        let capture = self
+            .config
+            .capture(id)
+            .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
+        Ok(self.to_capture_view(capture))
+    }
+
+    fn to_capture_view(&self, capture: &CaptureConfig) -> CaptureView {
+        let slot = self.captures.get(&capture.id);
+        let now = Instant::now();
+        CaptureView {
+            config: capture.clone(),
+            live: slot.is_some_and(|slot| slot.results.camera_open()),
+            layout: slot
+                .and_then(|slot| slot.results.latest())
+                .map(|frame| frame.layout)
+                .unwrap_or_else(|| {
+                    SampleLayout::from_iterations(
+                        capture.processor.iterations.x,
+                        capture.processor.iterations.y,
+                    )
+                }),
+            signal: slot
+                .map(|slot| SignalView::from_status(slot.results.signal_at(now), now))
+                .unwrap_or_else(SignalView::not_running),
+        }
     }
 
     fn list_devices(&self) -> Vec<DeviceView> {
@@ -779,6 +1097,18 @@ impl Inner {
             sources: device.sources.clone(),
             control_mode: strip.map(|strip| strip.control_mode()).unwrap_or_default(),
             connected: strip.is_some(),
+            no_video: device.no_video.clone(),
+            last_ambient_source: device.last_ambient_source.clone(),
+            smoothing: device.smoothing,
+            gamma: device.gamma,
+            playback: strip.map(|strip| {
+                let (state, since, source) = strip.playback();
+                PlaybackView {
+                    state,
+                    since_ms: Instant::now().saturating_duration_since(since).as_millis() as u64,
+                    source_id: source.map(str::to_string),
+                }
+            }),
         }
     }
 
@@ -806,10 +1136,21 @@ impl Inner {
 
 /// Open a camera and start its capture thread. Slow (opens hardware), so never
 /// call this while holding the state lock.
-fn start_capture(config: &CaptureConfig) -> AppResult<CaptureSlot> {
+///
+/// With `keep_retrying`, a camera that can't be opened yet still gets a
+/// capture thread that retries in the background (signal reads `stale`).
+fn start_capture(config: &CaptureConfig, keep_retrying: bool) -> AppResult<CaptureSlot> {
     let processor = FrameProcessor::from_config(&config.processor);
-    WebCapture::start(&config.id, config.camera_index, config.fps, processor)
-        .map_err(|err| AppError::Capture(err.to_string()))
+    WebCapture::start(
+        &config.id,
+        config.camera_index,
+        config.camera_name.clone(),
+        config.fps,
+        processor,
+        config.detection.clone(),
+        keep_retrying,
+    )
+    .map_err(|err| AppError::Capture(err.to_string()))
 }
 
 pub fn load_state(path: &Path) -> AppResult<AppState> {
@@ -825,6 +1166,7 @@ mod tests {
     use image::Rgb;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    /// `<unique temp dir>/config.json` (the dir also gets an `animations/`).
     fn temp_config_path() -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -834,10 +1176,16 @@ mod tests {
         // tests read the same timestamp.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "ambi-pi-config-{}-{nanos}-{n}.json",
-            std::process::id()
-        ))
+        let dir =
+            std::env::temp_dir().join(format!("ambi-pi-config-{}-{nanos}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.json")
+    }
+
+    fn cleanup(path: &Path) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     fn test_state() -> (AppState, PathBuf) {
@@ -880,7 +1228,12 @@ mod tests {
         state
             .set_control_mode("strip-1", ControlMode::Follow)
             .unwrap();
-        state.tick().unwrap();
+        // Source changes crossfade, so look after the fade has finished.
+        let now = Instant::now();
+        state.tick_at(now).unwrap();
+        state
+            .tick_at(now + crate::device::strip::CROSSFADE)
+            .unwrap();
         let pixels = state.device_pixels("strip-1").unwrap();
         assert_eq!(pixels[0], Rgb([255, 0, 0]));
         assert_eq!(pixels[119], Rgb([255, 0, 0]));
@@ -903,6 +1256,10 @@ mod tests {
                     color: [0, 255, 0],
                     mappings: vec![],
                 }],
+                no_video: Default::default(),
+                last_ambient_source: None,
+                smoothing: 0.0,
+                gamma: 1.0,
             })
             .unwrap();
         assert!(
@@ -953,7 +1310,7 @@ mod tests {
             ControlMode::Manual
         );
 
-        let _ = std::fs::remove_file(path);
+        cleanup(&path);
     }
 
     #[test]
@@ -984,8 +1341,7 @@ mod tests {
         let in_memory = state.snapshot().unwrap().config;
         let on_disk = AppConfig::load(&path).unwrap();
         assert_eq!(on_disk, in_memory);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("json.bak"));
+        cleanup(&path);
     }
 
     #[test]
@@ -1003,8 +1359,7 @@ mod tests {
             .unwrap();
         state.flush(stale).unwrap();
         assert_eq!(AppConfig::load(&path).unwrap().devices[0].name, "newer");
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("json.bak"));
+        cleanup(&path);
     }
 
     #[test]
@@ -1024,7 +1379,123 @@ mod tests {
             )
             .unwrap();
         assert_eq!(state.snapshot().unwrap().config.devices[0].brightness, 10);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("json.bak"));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn selecting_an_ambient_source_remembers_it_and_no_video_is_validated() {
+        let (state, path) = test_state();
+        state.select_source("strip-1", "solid-red").unwrap();
+        state.select_source("strip-1", "tv-hdmi").unwrap();
+        let view = state.device_view("strip-1").unwrap();
+        assert_eq!(view.last_ambient_source.as_deref(), Some("solid-red"));
+
+        // No-video source must exist and not be a capture.
+        let bad = |id: &str| {
+            state.update_device(
+                "strip-1",
+                DevicePatch {
+                    no_video: Some(NoVideoConfig {
+                        action: crate::config::NoVideoAction::Source { id: id.into() },
+                        auto_off_after_secs: Some(60),
+                    }),
+                    ..DevicePatch::default()
+                },
+            )
+        };
+        assert!(matches!(bad("tv-hdmi"), Err(AppError::Invalid(_))));
+        assert!(matches!(bad("missing"), Err(AppError::Invalid(_))));
+        let view = bad("solid-red").unwrap();
+        assert_eq!(view.no_video.auto_off_after_secs, Some(60));
+
+        // Removing the referenced source resets the action instead of failing.
+        state.remove_source("strip-1", "solid-red").unwrap();
+        let view = state.device_view("strip-1").unwrap();
+        assert_eq!(view.no_video.action, crate::config::NoVideoAction::Off);
+        assert_eq!(view.last_ambient_source, None);
+
+        // Out-of-range gamma / smoothing are rejected.
+        assert!(
+            state
+                .update_device(
+                    "strip-1",
+                    DevicePatch {
+                        gamma: Some(0.0),
+                        ..DevicePatch::default()
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            state
+                .update_device(
+                    "strip-1",
+                    DevicePatch {
+                        smoothing: Some(1.0),
+                        ..DevicePatch::default()
+                    }
+                )
+                .is_err()
+        );
+        let on_disk = AppConfig::load(&path).unwrap();
+        assert_eq!(
+            on_disk.devices[0].no_video.action,
+            crate::config::NoVideoAction::Off
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn device_view_json_shape() {
+        let (state, path) = test_state();
+        state.tick().unwrap();
+        let json = serde_json::to_value(state.device_view("strip-1").unwrap()).unwrap();
+        assert_eq!(json["noVideo"]["action"]["kind"], "off");
+        assert!(json["noVideo"]["auto_off_after_secs"].is_null());
+        assert_eq!(json["gamma"], 1.0);
+        assert_eq!(json["smoothing"], 0.0);
+        assert!(json["lastAmbientSource"].is_null());
+        // Sample device follows capture "tv", which isn't running here.
+        assert_eq!(json["playback"]["state"], "no_video_fallback");
+        assert!(json["playback"]["sinceMs"].is_u64());
+        assert!(json["playback"]["sourceId"].is_null());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn animation_assets_upload_list_delete() {
+        let (state, path) = test_state();
+        let names = |s: &AppState| {
+            s.list_assets()
+                .unwrap()
+                .into_iter()
+                .map(|a| a.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&state), ["breathe", "pixels"]);
+        let png = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/animations/pixels.png"),
+        )
+        .unwrap();
+        let info = state.upload_asset("My Glow!.png", &png).unwrap();
+        assert_eq!(info.name, "my-glow");
+        assert_eq!((info.width, info.height), (10, 10));
+        assert!(
+            path.parent()
+                .unwrap()
+                .join("animations/my-glow.png")
+                .exists()
+        );
+        assert!(matches!(
+            state.upload_asset("x", b"nope"),
+            Err(AppError::Invalid(_))
+        ));
+        state.delete_asset("my-glow").unwrap();
+        assert!(matches!(
+            state.delete_asset("my-glow"),
+            Err(AppError::NotFound(_))
+        ));
+        assert_eq!(names(&state), ["breathe", "pixels"]);
+        cleanup(&path);
     }
 }

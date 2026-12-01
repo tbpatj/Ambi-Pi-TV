@@ -2,7 +2,8 @@ use crate::app::{AppState, PreviewKind};
 use crate::config::{CaptureConfig, CapturePatch, CreateDeviceRequest, DevicePatch, SourceConfig};
 use crate::device::strip::ControlMode;
 use crate::error::AppError;
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -71,6 +72,16 @@ struct PixelsBody {
     pixels: Vec<[u8; 3]>,
 }
 
+#[derive(Deserialize)]
+struct LearnFingerprintBody {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AssetUploadQuery {
+    name: Option<String>,
+}
+
 pub async fn serve(state: Arc<AppState>) {
     let app = Router::new()
         .route("/api/health", get(health))
@@ -89,12 +100,25 @@ pub async fn serve(state: Arc<AppState>) {
         .route("/api/devices/{id}/selected-source", put(select_source))
         .route("/api/devices/{id}/control-mode", put(set_control_mode))
         .route("/api/devices/{id}/pixels", get(get_pixels).put(set_pixels))
+        .route("/api/cameras", get(list_cameras))
         .route("/api/captures", get(list_captures).post(add_capture))
         .route(
             "/api/captures/{id}",
-            axum::routing::patch(update_capture).delete(delete_capture),
+            get(get_capture)
+                .patch(update_capture)
+                .delete(delete_capture),
         )
         .route("/api/captures/{id}/samples", get(capture_samples))
+        .route("/api/captures/{id}/fingerprints", post(learn_fingerprint))
+        .route(
+            "/api/captures/{id}/fingerprints/{index}",
+            axum::routing::delete(delete_fingerprint),
+        )
+        .route("/api/animation-assets", get(list_assets).post(upload_asset))
+        .route(
+            "/api/animation-assets/{name}",
+            axum::routing::delete(delete_asset),
+        )
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -234,6 +258,12 @@ async fn set_pixels(
     Ok(Json(state.device_view(&id)?))
 }
 
+async fn list_cameras(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<crate::app::CameraView>>> {
+    Ok(Json(blocking(state, |s| s.list_cameras()).await?))
+}
+
 async fn list_captures(
     State(state): State<Arc<AppState>>,
 ) -> ApiResult<Json<Vec<crate::app::CaptureView>>> {
@@ -270,4 +300,59 @@ async fn capture_samples(
     Path(id): Path<String>,
 ) -> ApiResult<Json<crate::app::CaptureSnapshot>> {
     Ok(Json(state.capture_samples(&id)?))
+}
+
+async fn get_capture(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::app::CaptureView>> {
+    Ok(Json(state.capture_view(&id)?))
+}
+
+/// Body is optional: `{ "name": "Cable box off" }`.
+async fn learn_fingerprint(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Option<Json<LearnFingerprintBody>>,
+) -> ApiResult<Json<crate::app::CaptureView>> {
+    let name = body.and_then(|Json(body)| body.name);
+    Ok(Json(
+        blocking(state, move |s| s.learn_fingerprint(&id, name)).await?,
+    ))
+}
+
+async fn delete_fingerprint(
+    State(state): State<Arc<AppState>>,
+    Path((id, index)): Path<(String, usize)>,
+) -> ApiResult<Json<crate::app::CaptureView>> {
+    Ok(Json(
+        blocking(state, move |s| s.delete_fingerprint(&id, index)).await?,
+    ))
+}
+
+async fn list_assets(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<crate::animation_assets::AssetInfo>>> {
+    Ok(Json(state.list_assets()?))
+}
+
+/// Raw PNG body (any content type), name in the query: `?name=sunset`.
+async fn upload_asset(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AssetUploadQuery>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<crate::animation_assets::AssetInfo>)> {
+    let name = query
+        .name
+        .ok_or_else(|| AppError::Invalid("missing ?name=".into()))?;
+    let info = blocking(state, move |s| s.upload_asset(&name, &body)).await?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+async fn delete_asset(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    blocking(state, move |s| s.delete_asset(&name)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
