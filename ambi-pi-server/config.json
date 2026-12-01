@@ -1,0 +1,100 @@
+{
+  "captures": [
+    {
+      "id": "tv",
+      "camera_index": 0,
+      "fps": 30,
+      "processor": {
+        "iterations": {
+          "x": 60,
+          "y": 40
+        },
+        "sample_size": {
+          "x": 40,
+          "y": 40
+        },
+        "padding": {
+          "x": 0,
+          "y": 0
+        },
+        "deadzone": {
+          "threshold": 70,
+          "decrease": 38.0,
+          "power": 3.0
+        }
+      }
+    }
+  ],
+  "devices": [
+    {
+      "id": "strip-1",
+      "name": "TV strip",
+      "type": "addressable",
+      "protocol": "ws2812b",
+      "pin": 18,
+      "pins": null,
+      "led_count": 120,
+      "brightness": 255,
+      "powered": true,
+      "icon": "tv",
+      "selected_source": "tv-hdmi",
+      "sources": [
+        {
+          "type": "capture",
+          "id": "tv-hdmi",
+          "capture_id": "tv",
+          "mappings": [
+            {
+              "led_start": 0,
+              "led_end": 59,
+              "map_start": 0,
+              "map_end": 59
+            }
+          ]
+        },
+        {
+          "type": "solid",
+          "id": "solid-red",
+          "color": [
+            255,
+            0,
+            0
+          ],
+          "mappings": [
+            {
+              "led_start": 0,
+              "led_end": 119,
+              "map_start": 0,
+              "map_end": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ca6043dd-071f-431f-a613-38ccbd96a424",
+      "name": "New LED Device",
+      "type": "addressable",
+      "protocol": "ws2812b",
+      "pin": 10,
+      "pins": null,
+      "led_count": 18,
+      "brightness": 255,
+      "powered": true,
+      "icon": "tv",
+      "selected_source": "solid-white",
+      "sources": [
+        {
+          "type": "solid",
+          "id": "solid-white",
+          "color": [
+            255,
+            255,
+            255
+          ],
+          "mappings": []
+        }
+      ]
+    }
+  ]
+}

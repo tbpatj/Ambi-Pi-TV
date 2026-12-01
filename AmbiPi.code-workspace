@@ -1,0 +1,36 @@
+{
+  "folders": [
+    { "path": "ambi-pi-server", },
+    { "path": "old-ambi-pi-server" },
+    { "path": "ambi-pi-frontend" },
+  ],
+  "settings": {
+    "files.associations": { "*.code-workspace": "json" },
+    "search.exclude": {
+      "**/node_modules/**": true,
+      "**/dist/**": true,
+      "**/build/**": true,
+      "**/.next/**": true,
+      "**/.git/**": true,
+      "**/bin/**": true,
+      "**/vendor/**": true,
+      "**/target/**": true,
+      "**/package-lock.json": true,
+      "**/yarn.lock": true,
+      "**/pnpm-lock.yaml": true
+    },
+    "files.exclude": {
+      "**/node_modules/**": true,
+      "**/dist/**": true,
+      "**/build/**": true,
+      "**/.next/**": true,
+      "**/bin/**": true,
+      "**/vendor/**": true,
+      "**/target/**": true,
+      "**/package-lock.json": true
+    },
+    "[json]": { "editor.defaultFormatter": "esbenp.prettier-vscode" }
+  }
+
+  
+}

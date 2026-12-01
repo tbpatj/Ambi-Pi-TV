@@ -1,0 +1,18 @@
+# Legacy C++ server: kept locally for reference, has its own git repo
+# (github.com/tbpatj/RspiLedSrvr).
+/old-ambi-pi-server/
+
+# Backups of the per-project .git folders from before the mono repo.
+# History is also on GitHub (tbpatj/ambi-pi, tbpatj/ambi-pi-server).
+/.repo-backups/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# Env
+.env
+.env.*
+!.env.example
