@@ -1,7 +1,10 @@
+use crate::config::EdgeMapping;
 use crate::config::{DeviceConfig, DeviceKind, SourceConfig};
-use crate::device::interpolator::{apply_mappings, average_mapped};
+use crate::device::interpolator::{
+    apply_edge_mappings, apply_mappings, average_all, average_mapped,
+};
 use crate::device::output::{LedOutput, create_output};
-use crate::web_capture::CaptureResults;
+use crate::web_capture::{CaptureFrame, CaptureResults};
 use image::Rgb;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -98,15 +101,16 @@ impl LedStrip {
             SourceConfig::Capture {
                 capture_id,
                 mappings,
+                edge_mappings,
                 ..
             } => {
-                let Some(samples) = captures
+                let Some(frame) = captures
                     .get(&capture_id)
                     .and_then(|results| results.latest())
                 else {
                     return;
                 };
-                self.write_from_samples(&samples, &mappings);
+                self.write_from_capture(&frame, &mappings, &edge_mappings);
             }
             SourceConfig::Solid {
                 color, mappings, ..
@@ -119,6 +123,35 @@ impl LedStrip {
                 self.write_from_samples(&samples, &mappings);
             }
             SourceConfig::Animation { .. } => {}
+        }
+    }
+
+    fn write_from_capture(
+        &mut self,
+        frame: &CaptureFrame,
+        mappings: &[crate::config::LedMapping],
+        edge_mappings: &[EdgeMapping],
+    ) {
+        match self.config.device_type {
+            DeviceKind::NonAddressable => {
+                self.pixels[0] = if mappings.is_empty() && edge_mappings.is_empty() {
+                    frame.samples.first().copied().unwrap_or(Rgb([0, 0, 0]))
+                } else {
+                    average_all(&frame.samples, &frame.layout, mappings, edge_mappings)
+                };
+            }
+            DeviceKind::Addressable => {
+                // LEDs no mapping covers go dark instead of holding whatever was
+                // last written (e.g. a calibration highlight).
+                self.pixels.fill(Rgb([0, 0, 0]));
+                apply_mappings(&frame.samples, mappings, &mut self.pixels);
+                apply_edge_mappings(
+                    &frame.samples,
+                    &frame.layout,
+                    edge_mappings,
+                    &mut self.pixels,
+                );
+            }
         }
     }
 

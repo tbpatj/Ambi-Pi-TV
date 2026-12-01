@@ -1,5 +1,6 @@
 use crate::device::peripheral::{ADDRESSABLE_PINS, Ws281xPeripheral};
 use crate::error::{AppError, AppResult};
+pub use crate::frame_processing::edge_type::EdgeType;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -100,14 +101,42 @@ pub struct LedMapping {
     pub map_end: i32,
 }
 
+/// Maps a stretch of one screen edge onto a run of LEDs, by *fraction of the
+/// edge* rather than by raw sample index. Because it's resolved against the
+/// capture's current layout every frame, changing the processor's iteration
+/// count, sample size or padding never needs a remap.
+///
+/// Edge direction (seen from the front of the screen): top/bottom run left to
+/// right, left/right run top to bottom. LED `led_start` sits at `edge_start` and
+/// `led_end` at `edge_end`; either pair may run backwards.
+///
+/// Example (strip starts at bottom-middle, 0..=10 runs to bottom-right, and
+/// 40..=50 runs bottom-left back to the middle):
+/// `{ edge: bottom, edge_start: 0.5, edge_end: 1.0, led_start: 0, led_end: 10 }`
+/// `{ edge: bottom, edge_start: 0.0, edge_end: 0.5, led_start: 40, led_end: 50 }`
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct EdgeMapping {
+    pub edge: EdgeType,
+    /// 0.0..=1.0 along the edge.
+    pub edge_start: f32,
+    /// 0.0..=1.0 along the edge.
+    pub edge_end: f32,
+    pub led_start: i32,
+    pub led_end: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SourceConfig {
     Capture {
         id: String,
         capture_id: String,
+        /// Raw sample-index mappings (legacy / advanced).
         #[serde(default)]
         mappings: Vec<LedMapping>,
+        /// Edge-relative mappings written by the calibration wizard.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edge_mappings: Vec<EdgeMapping>,
     },
     Solid {
         id: String,
@@ -236,6 +265,20 @@ impl DeviceConfig {
                     source.id(),
                     self.id
                 )));
+            }
+        }
+        for source in &self.sources {
+            if let SourceConfig::Capture { edge_mappings, .. } = source {
+                for m in edge_mappings {
+                    let ok = |f: f32| f.is_finite() && (0.0..=1.0).contains(&f);
+                    if !ok(m.edge_start) || !ok(m.edge_end) {
+                        return Err(AppError::Invalid(format!(
+                            "source '{}' on device '{}': edge_start/edge_end must be between 0 and 1",
+                            source.id(),
+                            self.id
+                        )));
+                    }
+                }
             }
         }
         if !self.sources.is_empty() && self.source(&self.selected_source).is_none() {
@@ -401,6 +444,7 @@ impl AppConfig {
                             map_start: 0,
                             map_end: 59,
                         }],
+                        edge_mappings: vec![],
                     },
                     SourceConfig::Solid {
                         id: "solid-red".into(),
@@ -651,7 +695,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ambi-pi-save-{nanos}"));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ambi-pi-save-{}-{nanos}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -772,5 +819,53 @@ mod tests {
         assert!(config.validate().is_ok());
         config.devices.push(strip("third", 13));
         assert!(matches!(config.validate(), Err(AppError::Conflict(_))));
+    }
+
+    #[test]
+    fn edge_mappings_parse_from_frontend_json() {
+        let json = r#"{
+            "type": "capture",
+            "id": "tv-sync",
+            "capture_id": "tv",
+            "mappings": [],
+            "edge_mappings": [
+                { "edge": "bottom", "edge_start": 0.5, "edge_end": 1.0, "led_start": 0, "led_end": 10 },
+                { "edge": "right", "edge_start": 1.0, "edge_end": 0.0, "led_start": 11, "led_end": 39 }
+            ]
+        }"#;
+        let source: SourceConfig = serde_json::from_str(json).unwrap();
+        match &source {
+            SourceConfig::Capture { edge_mappings, .. } => {
+                assert_eq!(edge_mappings.len(), 2);
+                assert_eq!(edge_mappings[0].edge, EdgeType::Bottom);
+                assert_eq!(edge_mappings[1].led_end, 39);
+            }
+            other => panic!("expected capture, got {other:?}"),
+        }
+        let back: SourceConfig =
+            serde_json::from_str(&serde_json::to_string(&source).unwrap()).unwrap();
+        assert_eq!(back, source);
+    }
+
+    #[test]
+    fn edge_fractions_outside_zero_to_one_are_rejected() {
+        let mut device = strip("d", 18);
+        device.sources = vec![SourceConfig::Capture {
+            id: "s".into(),
+            capture_id: "tv".into(),
+            mappings: vec![],
+            edge_mappings: vec![EdgeMapping {
+                edge: EdgeType::Top,
+                edge_start: 0.0,
+                edge_end: 1.5,
+                led_start: 0,
+                led_end: 5,
+            }],
+        }];
+        device.selected_source = "s".into();
+        assert!(matches!(
+            device.validate_sources(),
+            Err(AppError::Invalid(_))
+        ));
     }
 }

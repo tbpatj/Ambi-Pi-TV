@@ -98,10 +98,12 @@ pub async fn serve(state: Arc<AppState>) {
         .layer(CorsLayer::permissive())
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3001")
+    // Override with e.g. AMBI_PI_ADDR=127.0.0.1:3011 to run a second instance.
+    let addr = std::env::var("AMBI_PI_ADDR").unwrap_or_else(|_| "0.0.0.0:3001".into());
+    let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .expect("bind 0.0.0.0:3001");
-    println!("http listening on 0.0.0.0:3001");
+        .unwrap_or_else(|err| panic!("bind {addr}: {err}"));
+    println!("http listening on {addr}");
     axum::serve(listener, app).await.expect("http server");
 }
 
@@ -232,8 +234,10 @@ async fn set_pixels(
     Ok(Json(state.device_view(&id)?))
 }
 
-async fn list_captures(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<CaptureConfig>>> {
-    Ok(Json(state.snapshot()?.config.captures))
+async fn list_captures(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<crate::app::CaptureView>>> {
+    Ok(Json(state.list_captures()?))
 }
 
 async fn add_capture(
@@ -264,9 +268,6 @@ async fn delete_capture(
 async fn capture_samples(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Option<Vec<[u8; 3]>>>> {
-    let samples = state
-        .capture_samples(&id)?
-        .map(|samples| samples.iter().map(|pixel| pixel.0).collect());
-    Ok(Json(samples))
+) -> ApiResult<Json<crate::app::CaptureSnapshot>> {
+    Ok(Json(state.capture_samples(&id)?))
 }

@@ -57,9 +57,23 @@ pub struct DeviceSnapshot {
     pub control_mode: ControlMode,
 }
 
+/// Latest processed samples for one capture.
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureSnapshot {
+    /// Flat Top, Bottom, Left, Right row; `None` until the first frame arrives.
     pub samples: Option<Vec<[u8; 3]>>,
+    /// Layout of `samples` (from the frame itself when there is one).
+    pub layout: SampleLayout,
+    /// Whether the camera thread is running.
+    pub live: bool,
+}
+
+/// A configured capture plus its runtime status, for listing input sources.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureView {
+    #[serde(flatten)]
+    pub config: CaptureConfig,
+    pub live: bool,
     pub layout: SampleLayout,
 }
 
@@ -331,8 +345,12 @@ impl AppState {
         self.lock()?.device_pixels(id)
     }
 
-    pub fn capture_samples(&self, id: &str) -> AppResult<Option<std::sync::Arc<Vec<Rgb<u8>>>>> {
+    pub fn capture_samples(&self, id: &str) -> AppResult<CaptureSnapshot> {
         self.lock()?.capture_samples(id)
+    }
+
+    pub fn list_captures(&self) -> AppResult<Vec<CaptureView>> {
+        Ok(self.lock()?.list_captures())
     }
 
     pub fn on_pi(&self) -> AppResult<bool> {
@@ -385,23 +403,7 @@ impl Inner {
             .config
             .captures
             .iter()
-            .map(|capture| {
-                let samples = self
-                    .captures
-                    .get(&capture.id)
-                    .and_then(|slot| slot.results.latest())
-                    .map(|samples| samples.iter().map(|pixel| pixel.0).collect());
-                (
-                    capture.id.clone(),
-                    CaptureSnapshot {
-                        samples,
-                        layout: SampleLayout::from_iterations(
-                            capture.processor.iterations.x,
-                            capture.processor.iterations.y,
-                        ),
-                    },
-                )
-            })
+            .map(|capture| (capture.id.clone(), self.capture_snapshot(capture)))
             .collect();
 
         AppSnapshot {
@@ -706,11 +708,42 @@ impl Inner {
         Ok(strip.pixels().to_vec())
     }
 
-    fn capture_samples(&self, id: &str) -> AppResult<Option<std::sync::Arc<Vec<Rgb<u8>>>>> {
-        if self.config.capture(id).is_none() {
-            return Err(AppError::NotFound(format!("capture '{id}' not found")));
+    fn capture_snapshot(&self, capture: &CaptureConfig) -> CaptureSnapshot {
+        let slot = self.captures.get(&capture.id);
+        let frame = slot.and_then(|slot| slot.results.latest());
+        CaptureSnapshot {
+            layout: frame.as_ref().map(|f| f.layout).unwrap_or_else(|| {
+                SampleLayout::from_iterations(
+                    capture.processor.iterations.x,
+                    capture.processor.iterations.y,
+                )
+            }),
+            samples: frame.map(|f| f.samples.iter().map(|pixel| pixel.0).collect()),
+            live: slot.is_some(),
         }
-        Ok(self.captures.get(id).and_then(|slot| slot.results.latest()))
+    }
+
+    fn capture_samples(&self, id: &str) -> AppResult<CaptureSnapshot> {
+        let capture = self
+            .config
+            .capture(id)
+            .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
+        Ok(self.capture_snapshot(capture))
+    }
+
+    fn list_captures(&self) -> Vec<CaptureView> {
+        self.config
+            .captures
+            .iter()
+            .map(|capture| {
+                let snapshot = self.capture_snapshot(capture);
+                CaptureView {
+                    config: capture.clone(),
+                    live: snapshot.live,
+                    layout: snapshot.layout,
+                }
+            })
+            .collect()
     }
 
     fn list_devices(&self) -> Vec<DeviceView> {
@@ -797,7 +830,14 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("ambi-pi-config-{nanos}.json"))
+        // Tests run in parallel; the counter keeps paths unique even when two
+        // tests read the same timestamp.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "ambi-pi-config-{}-{nanos}-{n}.json",
+            std::process::id()
+        ))
     }
 
     fn test_state() -> (AppState, PathBuf) {

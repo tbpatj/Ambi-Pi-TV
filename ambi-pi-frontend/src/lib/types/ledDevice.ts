@@ -10,6 +10,22 @@ export interface LedMapping {
 	map_end: number;
 }
 
+/** Screen edge. Seen from the front: top/bottom run left→right, left/right run top→bottom. */
+export type ScreenEdge = 'top' | 'bottom' | 'left' | 'right';
+
+/**
+ * Maps a fraction of one screen edge onto a run of LEDs. Stored as 0–1 so
+ * changing the capture's processing (iterations, sample size, padding) never
+ * needs a remap. `led_start` sits at `edge_start`, `led_end` at `edge_end`.
+ */
+export interface EdgeMapping {
+	edge: ScreenEdge;
+	edge_start: number;
+	edge_end: number;
+	led_start: number;
+	led_end: number;
+}
+
 export interface SourceConfig {
 	id: string;
 	type: 'capture' | 'solid' | 'animation';
@@ -17,6 +33,7 @@ export interface SourceConfig {
 	animation_id?: string;
 	color?: [number, number, number];
 	mappings?: LedMapping[];
+	edge_mappings?: EdgeMapping[];
 }
 
 export interface LEDDevice {
@@ -73,4 +90,36 @@ export function brightnessToPercent(value: number): number {
 
 export function percentToBrightness(percent: number): number {
 	return Math.max(0, Math.min(255, Math.round((percent / 100) * 255)));
+}
+
+export type CaptureSampleLayout = {
+	top_start: number;
+	top_end: number;
+	bottom_start: number;
+	bottom_end: number;
+	left_start: number;
+	left_end: number;
+	right_start: number;
+	right_end: number;
+};
+
+/** A configured video input (camera / capture card) and whether it's running. */
+export interface CaptureView {
+	id: string;
+	camera_index: number;
+	fps: number;
+	processor: {
+		iterations: { x: number; y: number };
+		sample_size: { x: number; y: number };
+		padding: { x: number; y: number };
+	};
+	live: boolean;
+	layout: CaptureSampleLayout;
+}
+
+/** Latest processed edge colours for a capture. */
+export interface CaptureSamples {
+	samples: [number, number, number][] | null;
+	layout: CaptureSampleLayout;
+	live: boolean;
 }

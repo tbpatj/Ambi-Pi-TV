@@ -1,4 +1,6 @@
 import type {
+	CaptureSamples,
+	CaptureView,
 	ControlMode,
 	CreateDeviceRequest,
 	DevicePatch,
@@ -127,4 +129,23 @@ export function setControlMode(id: string, mode: ControlMode): Promise<LEDDevice
 
 export function getHealth(): Promise<{ ok: boolean; onPi: boolean }> {
 	return request('/api/health');
+}
+
+export function listCaptures(): Promise<CaptureView[]> {
+	return request<CaptureView[]>('/api/captures');
+}
+
+export function getCaptureSamples(id: string): Promise<CaptureSamples> {
+	return request<CaptureSamples>(`/api/captures/${encodeURIComponent(id)}/samples`);
+}
+
+/**
+ * Overwrite a strip's pixels. The server switches the strip to manual control
+ * until `setControlMode(id, 'follow')` is called.
+ */
+export function setPixels(id: string, pixels: [number, number, number][]): Promise<LEDDevice> {
+	return request<DeviceResponse>(`/api/devices/${encodeURIComponent(id)}/pixels`, {
+		method: 'PUT',
+		body: JSON.stringify({ pixels })
+	}).then(mapDevice);
 }

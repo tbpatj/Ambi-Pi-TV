@@ -1,5 +1,5 @@
 use crate::config::ProcessorConfig;
-use crate::frame_processing::FrameProcessor;
+use crate::frame_processing::{FrameProcessor, SampleLayout};
 use crate::utils::buffer_reader::BufferReader;
 use image::Rgb;
 use nokhwa::pixel_format::RgbFormat;
@@ -9,9 +9,18 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// One processed frame: the flat Top, Bottom, Left, Right sample row plus the
+/// layout that produced it. Keeping them together means mappings always resolve
+/// against the right edge ranges, even right after the processor settings change.
+#[derive(Debug, Clone)]
+pub struct CaptureFrame {
+    pub layout: SampleLayout,
+    pub samples: Vec<Rgb<u8>>,
+}
+
 #[derive(Clone)]
 pub struct CaptureResults {
-    inner: Arc<Mutex<Option<Arc<Vec<Rgb<u8>>>>>>,
+    inner: Arc<Mutex<Option<Arc<CaptureFrame>>>>,
 }
 
 impl CaptureResults {
@@ -21,13 +30,13 @@ impl CaptureResults {
         }
     }
 
-    pub fn latest(&self) -> Option<Arc<Vec<Rgb<u8>>>> {
+    pub fn latest(&self) -> Option<Arc<CaptureFrame>> {
         self.inner.lock().ok()?.clone()
     }
 
-    fn publish(&self, samples: Arc<Vec<Rgb<u8>>>) {
+    fn publish(&self, frame: Arc<CaptureFrame>) {
         if let Ok(mut latest) = self.inner.lock() {
-            *latest = Some(samples);
+            *latest = Some(frame);
         }
     }
 }
@@ -160,7 +169,7 @@ impl WebCapture {
         self.results.clone()
     }
 
-    pub fn process_next_frame(&mut self) -> Result<Arc<Vec<Rgb<u8>>>, NokhwaError> {
+    pub fn process_next_frame(&mut self) -> Result<Arc<CaptureFrame>, NokhwaError> {
         let capture_start = Instant::now();
         let frame = self.camera.frame()?;
         let capture_duration = capture_start.elapsed();
@@ -188,16 +197,19 @@ impl WebCapture {
         let buffer = BufferReader::new(&self.rgb_buffer, width, height);
 
         let process_start = Instant::now();
-        let samples = Arc::new(self.processor.process_frame(&buffer));
+        let frame_out = Arc::new(CaptureFrame {
+            layout: self.processor.layout(),
+            samples: self.processor.process_frame(&buffer),
+        });
         let process_duration = process_start.elapsed();
 
-        self.results.publish(Arc::clone(&samples));
+        self.results.publish(Arc::clone(&frame_out));
 
         self.total_capture_time += capture_duration;
         self.total_process_time += process_duration;
         self.log_fps_if_needed(rgb_len);
 
-        Ok(samples)
+        Ok(frame_out)
     }
 
     pub fn run(&mut self, commands: mpsc::Receiver<CaptureCommand>) -> Result<(), NokhwaError> {

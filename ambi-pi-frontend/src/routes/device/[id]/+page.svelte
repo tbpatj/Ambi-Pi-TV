@@ -1,8 +1,18 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import {
+		activeSyncSource,
+		calibratedSources,
+		selectSyncSource,
+		stopSync
+	} from '$lib/calibration/sources';
 	import { deviceStore } from '$lib/stores/deviceStore';
-	import { brightnessToPercent, percentToBrightness } from '$lib/types/ledDevice';
+	import {
+		brightnessToPercent,
+		percentToBrightness,
+		type SourceConfig
+	} from '$lib/types/ledDevice';
 	import { onMount } from 'svelte';
 
 	const deviceId = $derived(page.params.id ?? '');
@@ -30,6 +40,45 @@
 			await deviceStore.patch(device.id, { powered: !device.powered });
 		} catch (error) {
 			console.error(error);
+		} finally {
+			saving = false;
+		}
+	};
+
+	// A device is calibrated once it has a capture source with TV edge mappings
+	// (what the calibration wizard saves). A strip can hold several, one per
+	// input or layout; the dropdown picks which one drives it.
+	const syncSources = $derived(calibratedSources(device));
+	const activeSync = $derived(activeSyncSource(device));
+	const OFF = '__off';
+	const NEW = '__new';
+
+	/** Dropdown label: the input name, plus the source id when one input has several. */
+	const syncLabel = (source: SourceConfig) => {
+		const sameInput = syncSources.filter((s) => s.capture_id === source.capture_id).length;
+		return sameInput > 1 ? `${source.capture_id} (${source.id})` : (source.capture_id ?? source.id);
+	};
+
+	const chooseSync = async (e: Event) => {
+		const select = e.currentTarget as HTMLSelectElement;
+		const value = select.value;
+		if (!device) return;
+		if (value === NEW) {
+			// Snap back so the select doesn't show "New" if they back out.
+			select.value = activeSync?.id ?? OFF;
+			goto(`/device/${device.id}/calibrate?new=1`);
+			return;
+		}
+		saving = true;
+		try {
+			if (value === OFF) {
+				await stopSync(device);
+			} else {
+				await selectSyncSource(device, value);
+			}
+		} catch (error) {
+			console.error(error);
+			select.value = activeSync?.id ?? OFF;
 		} finally {
 			saving = false;
 		}
@@ -93,9 +142,7 @@
 					onclick={togglePower}
 					disabled={saving}
 					class={`border-primary bg-background-dark relative flex size-32 items-center justify-center rounded-full border-4 ${
-						device.powered
-							? 'shadow-[0_0_30px_rgba(19,91,236,0.5)]'
-							: 'opacity-60 shadow-none'
+						device.powered ? 'shadow-[0_0_30px_rgba(19,91,236,0.5)]' : 'opacity-60 shadow-none'
 					}`}
 				>
 					<span
@@ -137,51 +184,75 @@
 			>
 				Sync Mode
 			</h2>
-			<div class="@container px-4 pb-2">
-				<div
-					class="border-primary/30 bg-primary/5 flex flex-1 flex-col items-start justify-between gap-4 rounded-xl border p-5 @[480px]:flex-row @[480px]:items-center"
-				>
-					<div class="flex flex-col gap-1">
+			{#if syncSources.length > 0}
+				<div class="px-4 pb-2">
+					<div class="border-primary/30 bg-primary/5 flex flex-col gap-3 rounded-xl border p-5">
 						<div class="flex items-center gap-2">
 							<span class="material-symbols-outlined text-primary">sync</span>
 							<p class="text-base leading-tight font-bold text-gray-900 dark:text-white">
 								Sync with TV Content
 							</p>
 						</div>
-						<p class="text-sm leading-normal font-normal text-gray-500 dark:text-[#92a4c9]">
-							Low-latency Ambi-light mode (HDMI/Camera)
-						</p>
-					</div>
-					<label
-						class="has-[:checked]:bg-primary relative flex h-[31px] w-[51px] cursor-pointer items-center rounded-full border-none bg-gray-300 p-0.5 transition-all has-[:checked]:justify-end dark:bg-[#232f48]"
-					>
-						<div class="h-full w-[27px] rounded-full bg-white shadow-lg"></div>
-						<input checked={true} class="invisible absolute" type="checkbox" />
-					</label>
-				</div>
-			</div>
-			<div class="px-4">
-				<button
-					class="bg-primary hover:bg-primary/90 flex w-full items-center justify-between rounded-xl p-4 text-white shadow-lg transition-all active:scale-[0.98]"
-				>
-					<div class="flex items-center gap-3">
-						<div class="relative">
-							<span class="material-symbols-outlined text-3xl">tv</span>
-							<span
-								class="material-symbols-outlined bg-primary border-primary absolute -right-1 -bottom-1 rounded-full border-2 p-0.5 text-[16px] leading-none"
-								>settings</span
+						<div class="flex items-center gap-2">
+							<div class="relative min-w-0 flex-1">
+								<select
+									value={activeSync?.id ?? OFF}
+									onchange={chooseSync}
+									disabled={saving}
+									aria-label="TV sync input"
+									class="focus:border-primary h-11 w-full cursor-pointer appearance-none truncate rounded-lg border border-white/10 bg-[#192233] pr-10 pl-3 text-sm text-white outline-none"
+								>
+									<option value={OFF}>Off</option>
+									{#each syncSources as source (source.id)}
+										<option value={source.id}>{syncLabel(source)}</option>
+									{/each}
+									<option value={NEW}>+ New…</option>
+								</select>
+								<span
+									class="material-symbols-outlined pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[20px]! text-[#92a4c9]"
+									>expand_more</span
+								>
+							</div>
+							<button
+								type="button"
+								onclick={() =>
+									activeSync &&
+									goto(`/device/${device.id}/sync/${encodeURIComponent(activeSync.id)}`)}
+								disabled={!activeSync}
+								class="flex size-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#192233] text-[#92a4c9] transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+								aria-label="Manage the selected TV mapping"
+								title="Manage the selected TV mapping"
 							>
-						</div>
-						<div class="text-left">
-							<p class="text-sm leading-none font-bold">Calibrate TV Screen</p>
-							<p class="mt-1 text-[11px] font-semibold tracking-wider uppercase opacity-80">
-								Required for Sync Mode
-							</p>
+								<span class="material-symbols-outlined text-[20px]!">tune</span>
+							</button>
 						</div>
 					</div>
-					<span class="material-symbols-outlined">chevron_right</span>
-				</button>
-			</div>
+				</div>
+			{:else}
+				<div class="px-4">
+					<button
+						onclick={() => goto(`/device/${device.id}/calibrate`)}
+						class="bg-primary hover:bg-primary/90 flex w-full items-center justify-between rounded-xl p-4 text-white shadow-lg transition-all active:scale-[0.98]"
+					>
+						<div class="flex items-center gap-3">
+							<div class="relative size-9">
+								<span class="material-symbols-outlined text-3xl! leading-none">tv</span>
+								<span
+									class="material-symbols-outlined bg-primary absolute -right-1 -bottom-1 flex size-[18px] items-center justify-center rounded-full text-[14px]! leading-none"
+									>settings</span
+								>
+							</div>
+							<div class="text-left">
+								<p class="text-sm leading-none font-bold">Calibrate TV Screen</p>
+								<p class="mt-1 text-[11px] font-semibold tracking-wider uppercase opacity-80">
+									Required for Sync Mode
+								</p>
+							</div>
+						</div>
+						<span class="material-symbols-outlined">chevron_right</span>
+					</button>
+				</div>
+			{/if}
 		</div>
 		<div class="flex flex-col">
 			<h2

@@ -1,3 +1,4 @@
+use crate::frame_processing::edge_type::EdgeType;
 use serde::{Deserialize, Serialize};
 
 /// Named ranges into the flat Top, Bottom, Left, Right sample row.
@@ -31,6 +32,20 @@ impl SampleLayout {
 
     pub fn len(&self) -> usize {
         self.right_end
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `start..end` of one edge in the flat sample row.
+    pub fn edge_range(&self, edge: EdgeType) -> std::ops::Range<usize> {
+        match edge {
+            EdgeType::Top => self.top_start..self.top_end,
+            EdgeType::Bottom => self.bottom_start..self.bottom_end,
+            EdgeType::Left => self.left_start..self.left_end,
+            EdgeType::Right => self.right_start..self.right_end,
+        }
     }
 }
 

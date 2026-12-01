@@ -43,12 +43,42 @@
           "type": "capture",
           "id": "tv-hdmi",
           "capture_id": "tv",
-          "mappings": [
+          "mappings": [],
+          "edge_mappings": [
             {
+              "edge": "bottom",
+              "edge_start": 0.0,
+              "edge_end": 0.5,
               "led_start": 0,
-              "led_end": 59,
-              "map_start": 0,
-              "map_end": 59
+              "led_end": 18
+            },
+            {
+              "edge": "bottom",
+              "edge_start": 0.5,
+              "edge_end": 1.0,
+              "led_start": 19,
+              "led_end": 34
+            },
+            {
+              "edge": "top",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 38,
+              "led_end": 75
+            },
+            {
+              "edge": "right",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 76,
+              "led_end": 97
+            },
+            {
+              "edge": "left",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 98,
+              "led_end": 119
             }
           ]
         },
