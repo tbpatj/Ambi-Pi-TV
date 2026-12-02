@@ -7,6 +7,7 @@ pub mod frame_processing;
 pub mod http;
 pub mod platform;
 pub mod utils;
+pub mod web;
 pub mod web_capture;
 
 pub use app::{AppSnapshot, AppState, DeviceView, load_state};

@@ -1,0 +1,14 @@
+# Cross-compiling for Raspberry Pi with https://github.com/cross-rs/cross
+#
+#   cross build --release --features rpi --target aarch64-unknown-linux-gnu
+#
+# mozjpeg-sys (cmake), rs_ws281x and v4l2-sys-mit (bindgen) compile C code,
+# so the build image needs clang/libclang and cmake.
+
+[build]
+pre-build = [
+  "apt-get update && apt-get install -y --no-install-recommends libclang-dev clang cmake",
+]
+
+[build.env]
+passthrough = ["BINDGEN_EXTRA_CLANG_ARGS"]

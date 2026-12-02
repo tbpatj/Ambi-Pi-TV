@@ -121,6 +121,7 @@ pub async fn serve(state: Arc<AppState>) {
             "/api/animation-assets/{name}",
             axum::routing::delete(delete_asset),
         )
+        .fallback(crate::web::serve_frontend)
         .layer(CorsLayer::permissive())
         .with_state(state);
 

@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = []
-rpi = ["dep:rs_ws281x", "dep:rppal"]
+rpi = ["dep:rs_ws281x", "dep:rppal", "dep:bindgen"]
 
 [dependencies]
 nokhwa = { version = "0.10.10", features = ["input-native"] }
@@ -20,10 +20,18 @@ axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 tower-http = { version = "0.6", features = ["cors"] }
 uuid = { version = "1", features = ["v4"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rs_ws281x = { version = "0.5", optional = true }
 rppal = { version = "0.22", optional = true }
+
+# Not used directly. rs_ws281x builds with bindgen 0.69 without the "runtime"
+# feature, but nokhwa's v4l2-sys-mit enables clang-sys "runtime" via bindgen
+# 0.65. Feature unification then leaves libclang unloaded and rs_ws281x's build
+# script panics. Turning "runtime" on for 0.69 makes it load libclang itself.
+[target.'cfg(target_os = "linux")'.build-dependencies]
+bindgen = { version = "0.69", default-features = false, features = ["runtime"], optional = true }
 
 [profile.release]
 opt-level = 3

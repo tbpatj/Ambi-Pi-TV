@@ -74,6 +74,13 @@ mod rpi {
         channel: usize,
     }
 
+    // SAFETY: `Controller` holds raw pointers into the C library's ws2811_t,
+    // which makes it !Send. This output exclusively owns the controller (the
+    // pointers aren't shared or aliased anywhere else), only touches it via
+    // `&mut self`, and rpi_ws281x has no thread affinity, so moving it to the
+    // render thread is sound. It is still not Sync.
+    unsafe impl Send for Ws281xOutput {}
+
     fn strip_type(protocol: LedProtocol) -> Result<rs_ws281x::StripType, String> {
         use rs_ws281x::StripType;
         match protocol {

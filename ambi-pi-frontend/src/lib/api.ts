@@ -19,7 +19,11 @@ import type {
 	SourceConfig
 } from '$lib/types/ledDevice';
 
-const DEFAULT_API_BASE = 'http://127.0.0.1:3001';
+// Same origin by default: in production the Rust server serves this app and
+// the API together, and in `pnpm dev` Vite proxies /api to the local server
+// (see vite.config.ts). Override with VITE_API_BASE or the `ambiPiApiBase`
+// localStorage key to talk to another server, e.g. a Pi on the network.
+const DEFAULT_API_BASE = '';
 
 export function apiBase(): string {
 	if (typeof localStorage !== 'undefined') {

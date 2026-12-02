@@ -42,3 +42,6 @@ Thumbs.db
 
 # Debug files
 .gdb_history
+
+# Frontend build copied in by scripts/build-pi.sh and embedded by src/web.rs
+/web/
