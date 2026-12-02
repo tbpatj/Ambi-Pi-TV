@@ -90,14 +90,14 @@
 		class="bg-background-dark/95 sticky top-0 z-10 flex items-center justify-between px-4 pt-4 pb-2 backdrop-blur"
 	>
 		<h1 class="text-2xl font-bold text-white">Home</h1>
-		<button
-			type="button"
+		<a
+			href="/settings"
 			class="flex size-11 items-center justify-end text-slate-400 transition-colors hover:text-white"
 			aria-label="Settings"
 			title="Settings"
 		>
 			<span class="material-symbols-outlined text-[22px]!">settings</span>
-		</button>
+		</a>
 	</header>
 
 	<main class="flex flex-1 flex-col gap-6 px-4 pt-4 pb-8">

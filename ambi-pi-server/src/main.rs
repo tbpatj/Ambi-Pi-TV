@@ -1,10 +1,28 @@
 use ambi_pi_backend::app::load_state;
 use ambi_pi_backend::config::config_path;
-use ambi_pi_backend::http;
+use ambi_pi_backend::shutdown::{self, Shutdown};
+use ambi_pi_backend::{http, update};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// A freshly installed update counts as good once it has run this long; see
+/// [`update::mark_healthy`].
+const HEALTHY_AFTER: Duration = Duration::from_secs(60);
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Used by the updater to check a downloaded binary runs on this device
+    // before installing it, so it must not touch any state.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", update::version_line());
+        return Ok(());
+    }
+
+    println!("{}", update::version_line());
+    if update::on_startup() == update::Startup::Reexec {
+        // A failed update was rolled back; start the restored binary.
+        return Err(update::reexec().into());
+    }
+
     let path = config_path();
     let state = Arc::new(load_state(&path)?);
     let http_state = state.clone();
@@ -30,13 +48,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
 
+    let started = Instant::now();
+    let mut marked_healthy = false;
     let frame_time = Duration::from_millis(16);
-    loop {
+    let reason = loop {
+        if let Some(reason) = shutdown::requested() {
+            break reason;
+        }
         let start = Instant::now();
         state.tick()?;
+        if !marked_healthy && started.elapsed() >= HEALTHY_AFTER {
+            update::mark_healthy();
+            marked_healthy = true;
+        }
         let elapsed = start.elapsed();
         if elapsed < frame_time {
             std::thread::sleep(frame_time - elapsed);
         }
+    };
+
+    state.shutdown();
+    match reason {
+        Shutdown::Exit => {
+            println!("stopped");
+            Ok(())
+        }
+        // Same PID, so this works under systemd and when run by hand.
+        Shutdown::Restart => Err(update::reexec().into()),
     }
 }

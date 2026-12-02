@@ -729,6 +729,18 @@ impl AppState {
     pub fn on_pi(&self) -> AppResult<bool> {
         Ok(self.lock()?.on_pi)
     }
+
+    /// Turn the LEDs off and release the output hardware before the process
+    /// exits or re-executes. Dropping the strips drops their outputs, which
+    /// blanks them and finalises rpi_ws281x (leaving its DMA running after
+    /// exit is unsafe). Config is written on every change, so nothing else
+    /// needs flushing.
+    pub fn shutdown(&self) {
+        match self.inner.lock() {
+            Ok(mut inner) => inner.devices.clear(),
+            Err(poisoned) => poisoned.into_inner().devices.clear(),
+        }
+    }
 }
 
 impl Inner {

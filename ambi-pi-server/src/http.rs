@@ -82,7 +82,33 @@ struct AssetUploadQuery {
     name: Option<String>,
 }
 
+/// SIGTERM (systemd stop) or SIGINT (Ctrl-C) -> ask the main loop to shut
+/// down cleanly instead of the default immediate kill.
+async fn forward_shutdown_signals() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut term), Ok(mut int)) =
+            (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
+        else {
+            eprintln!("couldn't install signal handlers; stop will not be graceful");
+            return;
+        };
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+    println!("shutdown requested");
+    crate::shutdown::request_exit();
+}
+
 pub async fn serve(state: Arc<AppState>) {
+    tokio::spawn(forward_shutdown_signals());
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/snapshot", get(snapshot))
@@ -121,6 +147,10 @@ pub async fn serve(state: Arc<AppState>) {
             "/api/animation-assets/{name}",
             axum::routing::delete(delete_asset),
         )
+        .route("/api/update", get(update_status))
+        .route("/api/update/check", post(update_check))
+        .route("/api/update/apply", post(update_apply))
+        .route("/api/update/rollback", post(update_rollback))
         .fallback(crate::web::serve_frontend)
         .layer(CorsLayer::permissive())
         .with_state(state);
@@ -132,6 +162,69 @@ pub async fn serve(state: Arc<AppState>) {
         .unwrap_or_else(|err| panic!("bind {addr}: {err}"));
     println!("http listening on {addr}");
     axum::serve(listener, app).await.expect("http server");
+}
+
+// --- updates (see crate::update) -------------------------------------------
+
+fn update_error(err: crate::update::UpdateError) -> Response {
+    use crate::update::UpdateError;
+    let status = match err {
+        UpdateError::NotConfigured | UpdateError::UpToDate | UpdateError::NoRelease(_) => {
+            StatusCode::CONFLICT
+        }
+        UpdateError::Busy => StatusCode::CONFLICT,
+        UpdateError::Network(_) => StatusCode::BAD_GATEWAY,
+        UpdateError::Verification(_) | UpdateError::Install(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    (status, Json(json!({ "error": err.to_string() }))).into_response()
+}
+
+/// Run an update call on the blocking pool (it does network and file I/O).
+async fn run_update<T, F>(f: F) -> Result<T, Response>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, crate::update::UpdateError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("background task failed: {err}") })),
+            )
+                .into_response()
+        })?
+        .map_err(update_error)
+}
+
+/// Restart shortly after the response has gone out.
+fn restart_soon() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::shutdown::request_restart();
+    });
+}
+
+async fn update_status() -> Json<crate::update::Status> {
+    Json(crate::update::status())
+}
+
+async fn update_check() -> Result<Json<crate::update::CheckResult>, Response> {
+    run_update(crate::update::check).await.map(Json)
+}
+
+async fn update_apply() -> Result<Json<serde_json::Value>, Response> {
+    let version = run_update(crate::update::apply).await?;
+    restart_soon();
+    Ok(Json(json!({ "installed": version, "restarting": true })))
+}
+
+async fn update_rollback() -> Result<Json<serde_json::Value>, Response> {
+    let restored = run_update(crate::update::rollback).await?;
+    restart_soon();
+    Ok(Json(json!({ "restored": restored, "restarting": true })))
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> ApiResult<Json<serde_json::Value>> {

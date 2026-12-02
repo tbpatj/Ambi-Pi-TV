@@ -6,6 +6,8 @@ pub mod error;
 pub mod frame_processing;
 pub mod http;
 pub mod platform;
+pub mod shutdown;
+pub mod update;
 pub mod utils;
 pub mod web;
 pub mod web_capture;

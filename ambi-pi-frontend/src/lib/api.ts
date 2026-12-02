@@ -307,3 +307,50 @@ export function setPixels(id: string, pixels: [number, number, number][]): Promi
 		body: JSON.stringify({ pixels })
 	}).then(mapDevice);
 }
+
+// --- Software updates (see ambi-pi-server/src/update.rs) -------------------
+
+export interface UpdateStatus {
+	version: string;
+	/** Rust target triple, e.g. aarch64-unknown-linux-gnu. */
+	target: string;
+	/** Unix seconds the running version was installed. */
+	installedAt: number | null;
+	/** False for builds without a release repo or signing key. */
+	configured: boolean;
+	repo: string | null;
+	previousVersion: string | null;
+	canRollBack: boolean;
+	lastRollback: { from: string; to: string | null; at: number; reason: string } | null;
+	busy: boolean;
+	/** Unix ms the server process started; changes on every restart. */
+	startedAtMs: number;
+}
+
+export interface UpdateCheck {
+	currentVersion: string;
+	latestVersion: string;
+	updateAvailable: boolean;
+	publishedAt: string | null;
+	notes: string | null;
+	url: string;
+}
+
+export function getUpdateStatus(): Promise<UpdateStatus> {
+	return request<UpdateStatus>('/api/update');
+}
+
+/** Ask GitHub for the latest release. Doesn't install anything. */
+export function checkForUpdate(): Promise<UpdateCheck> {
+	return request<UpdateCheck>('/api/update/check', { method: 'POST' });
+}
+
+/** Download, verify and install the latest release, then restart the server. */
+export function applyUpdate(): Promise<{ installed: string; restarting: boolean }> {
+	return request('/api/update/apply', { method: 'POST' });
+}
+
+/** Swap back to the previously installed version, then restart the server. */
+export function rollBackUpdate(): Promise<{ restored: string | null; restarting: boolean }> {
+	return request('/api/update/rollback', { method: 'POST' });
+}

@@ -11,4 +11,4 @@ pre-build = [
 ]
 
 [build.env]
-passthrough = ["BINDGEN_EXTRA_CLANG_ARGS"]
+passthrough = ["BINDGEN_EXTRA_CLANG_ARGS", "AMBI_PI_UPDATE_REPO"]

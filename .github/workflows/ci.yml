@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server (test)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ambi-pi-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ambi-pi-server
+      # nasm: mozjpeg's x86 SIMD. libclang: bindgen for the V4L2 bindings.
+      - run: sudo apt-get update && sudo apt-get install -y nasm libclang-dev
+      - run: cargo test --locked
+
+  frontend:
+    name: Frontend (check + build)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ambi-pi-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ambi-pi-frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ambi-pi-frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
