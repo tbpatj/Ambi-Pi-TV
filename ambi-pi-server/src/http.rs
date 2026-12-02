@@ -109,6 +109,8 @@ pub async fn serve(state: Arc<AppState>) {
                 .delete(delete_capture),
         )
         .route("/api/captures/{id}/samples", get(capture_samples))
+        .route("/api/captures/{id}/formats", get(capture_formats))
+        .route("/api/captures/{id}/watch", post(watch_capture))
         .route("/api/captures/{id}/fingerprints", post(learn_fingerprint))
         .route(
             "/api/captures/{id}/fingerprints/{index}",
@@ -295,11 +297,29 @@ async fn delete_capture(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn capture_formats(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<crate::web_capture::CaptureFormat>>> {
+    Ok(Json(
+        blocking(state, move |s| s.capture_formats(&id)).await?,
+    ))
+}
+
 async fn capture_samples(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<crate::app::CaptureSnapshot>> {
     Ok(Json(state.capture_samples(&id)?))
+}
+
+/// Keeps the input running for a while (a page showing its live picture
+/// calls this every few seconds). Returns the input's current view.
+async fn watch_capture(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::app::CaptureView>> {
+    Ok(Json(state.watch_capture(&id)?))
 }
 
 async fn get_capture(

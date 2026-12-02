@@ -45,6 +45,13 @@ impl EdgeProcessor {
     }
 
     pub fn process(&self, frame: &BufferReader, p: &ProcessorParams) -> Vec<Rgb<u8>> {
+        let scaled;
+        let p = if frame.scale() > 1 {
+            scaled = p.downscaled(frame.scale());
+            &scaled
+        } else {
+            p
+        };
         let size = Vec2::new(frame.width() as i32, frame.height() as i32);
         let (start, end) = self.get_start_and_end(size, p);
         let iterations = self.get_iterations(p).max(0);
@@ -477,6 +484,40 @@ mod tests {
         let frame = BufferReader::new(&data, W, H);
         let samples = EdgeProcessor::new(&EdgeType::Top).process(&frame, &params(1));
         assert_eq!(samples, vec![Rgb([0, 255, 0])]);
+    }
+
+    #[test]
+    fn downscaled_frame_samples_the_same_screen_area() {
+        // 10px white border at full size = 5px at half size; boxes of 10
+        // camera pixels must shrink to 5 so they still read only the border.
+        let full = frame_with(|x, y| {
+            if x < 10 || y < 10 || x >= W - 10 || y >= H - 10 {
+                [255, 255, 255]
+            } else {
+                [0, 0, 0]
+            }
+        });
+        let (hw, hh) = (W / 2, H / 2);
+        let mut half = Vec::with_capacity((hw * hh * 3) as usize);
+        for y in 0..hh {
+            for x in 0..hw {
+                let i = ((y * 2 * W + x * 2) * 3) as usize;
+                half.extend_from_slice(&full[i..i + 3]);
+            }
+        }
+        let frame = BufferReader::new(&half, hw, hh).with_scale(2);
+        for edge in [
+            EdgeType::Top,
+            EdgeType::Bottom,
+            EdgeType::Left,
+            EdgeType::Right,
+        ] {
+            let samples = EdgeProcessor::new(&edge).process(&frame, &params(5));
+            assert!(
+                samples.iter().all(|s| *s == Rgb([255, 255, 255])),
+                "{edge:?}: {samples:?}"
+            );
+        }
     }
 
     fn with_aspect(iterations: i32, width: f32, height: f32) -> ProcessorParams {

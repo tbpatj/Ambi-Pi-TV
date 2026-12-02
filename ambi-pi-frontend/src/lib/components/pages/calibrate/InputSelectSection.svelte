@@ -101,7 +101,7 @@
 		</div>
 		{#if captures.some((c) => !c.live)}
 			<p class="mt-4 text-xs text-slate-500">
-				Offline inputs can still be mapped; the mapping takes effect once the camera starts.
+				Idle or offline inputs can still be mapped; the camera starts once a device syncs from it.
 			</p>
 		{/if}
 	{/if}

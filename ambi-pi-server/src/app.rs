@@ -11,11 +11,12 @@ use crate::frame_processing::{FrameProcessor, SampleLayout};
 use crate::platform;
 use crate::web_capture::signal::{SignalReason, SignalState, SignalStatus};
 use crate::web_capture::{
-    self as web_capture, CaptureCommand, CaptureResults, CaptureSlot, LearnRequest, WebCapture,
+    self as web_capture, CaptureCommand, CaptureFormat, CaptureResults, CaptureSlot, LearnRequest,
+    WebCapture,
 };
 use image::Rgb;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -56,7 +57,14 @@ struct Inner {
     config: AppConfig,
     /// Bumped on every config change; see [`AppState::flush`].
     config_version: u64,
+    /// Running capture threads. A capture only runs while something needs it
+    /// (see [`AppState::reconcile_captures`]); configured-but-idle captures
+    /// have no slot and use no camera, CPU or bandwidth.
     captures: HashMap<String, CaptureSlot>,
+    /// Capture id -> when a page's live-view lease runs out ([`AppState::watch_capture`]).
+    watchers: HashMap<String, Instant>,
+    /// Capture id -> when it stopped being needed; stopped after [`IDLE_GRACE`].
+    idle_since: HashMap<String, Instant>,
     devices: HashMap<String, LedStrip>,
     on_pi: bool,
     assets_dir: PathBuf,
@@ -77,10 +85,19 @@ pub struct CaptureSnapshot {
     pub samples: Option<Vec<[u8; 3]>>,
     /// Layout of `samples` (from the frame itself when there is one).
     pub layout: SampleLayout,
+    /// Whether a capture thread is running (something needs this input).
+    pub running: bool,
     /// Whether the camera is open and delivering frames to a capture thread.
     pub live: bool,
     pub signal: SignalView,
 }
+
+/// How long one [`AppState::watch_capture`] call keeps a capture running.
+/// Pages showing a live picture renew it every few seconds.
+pub const WATCH_LEASE: Duration = Duration::from_secs(15);
+/// A capture nobody needs keeps running this long before it's stopped, so
+/// switching sources or pages doesn't close and reopen the camera.
+pub const IDLE_GRACE: Duration = Duration::from_secs(10);
 
 /// Runtime "is there video" status of a capture.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -115,9 +132,13 @@ impl SignalView {
 pub struct CaptureView {
     #[serde(flatten)]
     pub config: CaptureConfig,
+    /// Whether a capture thread is running (something needs this input).
+    pub running: bool,
     pub live: bool,
     pub layout: SampleLayout,
     pub signal: SignalView,
+    /// What the camera is delivering while it's open (`null` otherwise).
+    pub active_format: Option<CaptureFormat>,
 }
 
 /// A camera the OS reports; `capture_id` is the input using it, if any.
@@ -207,22 +228,16 @@ impl AppState {
             config: config.clone(),
             config_version: 0,
             captures: HashMap::new(),
+            watchers: HashMap::new(),
+            idle_since: HashMap::new(),
             devices: HashMap::new(),
             on_pi,
             assets_dir,
             assets,
         };
 
-        // At startup a missing camera is retried in the background (e.g. the
-        // capture card is plugged in after boot); API adds fail fast instead.
-        for capture in &config.captures {
-            match start_capture(capture, true) {
-                Ok(slot) => {
-                    inner.captures.insert(capture.id.clone(), slot);
-                }
-                Err(err) => eprintln!("failed to start capture '{}': {err}", capture.id),
-            }
-        }
+        // Captures aren't started here: `reconcile_captures` starts the ones
+        // a device syncs from (and any a page is watching).
         for device in &config.devices {
             if let Err(err) = inner.spawn_device(device) {
                 eprintln!("failed to start device '{}': {err}", device.id);
@@ -283,15 +298,12 @@ impl AppState {
         Ok(self.lock()?.snapshot())
     }
 
-    /// Opens the camera with the state lock released (this can take seconds),
-    /// then inserts it. `capture_ops` stops another capture change from
-    /// claiming the same id or camera index in the meantime.
+    /// Saves a new input. It stays idle (camera closed) until a device syncs
+    /// from it or a page watches it, so it can be set up first.
     pub fn add_capture(&self, config: CaptureConfig) -> AppResult<()> {
         let _ops = self.lock_capture_ops()?;
-        self.lock()?.ensure_unique_capture(&config, None)?;
-        let slot = start_capture(&config, false)?;
         self.mutate(|inner| {
-            inner.captures.insert(config.id.clone(), slot);
+            inner.ensure_unique_capture(&config, None)?;
             inner.config.captures.push(config);
             inner.mark_dirty();
             Ok(())
@@ -335,8 +347,13 @@ impl AppState {
     /// the new camera fails to open, the previous one is restarted.
     pub fn update_capture(&self, id: &str, patch: CapturePatch) -> AppResult<()> {
         let _ops = self.lock_capture_ops()?;
-        let respawn =
-            patch.camera_index.is_some() || patch.camera_name.is_some() || patch.fps.is_some();
+        let respawn = patch.camera_index.is_some()
+            || patch.camera_name.is_some()
+            || patch.fps.is_some()
+            || patch.resolution.is_some();
+        // Box size and padding are in camera pixels; unless the patch sets
+        // them, keep them covering the same part of the picture.
+        let keep_processor = patch.processor.is_none();
 
         if !respawn {
             return self.mutate(|inner| {
@@ -356,21 +373,49 @@ impl AppState {
             });
         }
 
-        let (current, next, old_slot) = {
+        let (current, mut next, old_slot) = {
             let mut inner = self.lock()?;
             let (current, next) = inner.plan_capture_update(id, &patch)?;
             let old_slot = inner.captures.remove(id);
             (current, next, old_slot)
         };
+        // Idle input: nothing to restart, the next start uses the new config.
+        let Some(old_slot) = old_slot else {
+            if keep_processor {
+                let new_size = size_of(next.resolution);
+                rescale_for_resolution(&mut next, size_of(current.resolution), new_size);
+            }
+            return self.mutate(|inner| {
+                inner.commit_capture(id, next);
+                Ok(())
+            });
+        };
+        let old_size = old_slot
+            .results
+            .active_format()
+            .map(|f| (f.width, f.height))
+            .or(size_of(current.resolution));
         // Release the old camera before opening (possibly the same) device again.
         drop(old_slot);
 
         match start_capture(&next, false) {
-            Ok(slot) => self.mutate(|inner| {
-                inner.captures.insert(id.to_string(), slot);
-                inner.commit_capture(id, next);
-                Ok(())
-            }),
+            Ok(slot) => {
+                let new_size = slot
+                    .results
+                    .active_format()
+                    .map(|f| (f.width, f.height))
+                    .or(size_of(next.resolution));
+                if keep_processor && rescale_for_resolution(&mut next, old_size, new_size) {
+                    let _ = slot
+                        .commands
+                        .send(CaptureCommand::UpdateProcessor(next.processor.clone()));
+                }
+                self.mutate(|inner| {
+                    inner.captures.insert(id.to_string(), slot);
+                    inner.commit_capture(id, next);
+                    Ok(())
+                })
+            }
             Err(err) => {
                 match start_capture(&current, true) {
                     Ok(slot) => {
@@ -387,6 +432,53 @@ impl AppState {
 
     pub fn add_device(&self, config: DeviceConfig) -> AppResult<()> {
         self.mutate(|inner| inner.add_device(config))
+    }
+
+    /// A page showing this input's live picture asks for it to run. Each call
+    /// keeps it running for [`WATCH_LEASE`]; the page renews it while open.
+    pub fn watch_capture(&self, id: &str) -> AppResult<CaptureView> {
+        let mut inner = self.lock()?;
+        let view = inner.capture_view(id)?;
+        inner
+            .watchers
+            .insert(id.to_string(), Instant::now() + WATCH_LEASE);
+        Ok(view)
+    }
+
+    /// Start the captures something needs and stop the ones nothing has
+    /// needed for [`IDLE_GRACE`]. Called a few times a second from its own
+    /// thread; opening a camera happens with the state lock released.
+    pub fn reconcile_captures(&self) -> AppResult<()> {
+        self.reconcile_captures_at(Instant::now())
+    }
+
+    pub fn reconcile_captures_at(&self, now: Instant) -> AppResult<()> {
+        let _ops = self.lock_capture_ops()?;
+        let (to_start, stopped) = {
+            let mut inner = self.lock()?;
+            let (to_start, to_stop) = inner.plan_captures(now);
+            let stopped: Vec<(String, CaptureSlot)> = to_stop
+                .into_iter()
+                .filter_map(|id| inner.captures.remove(&id).map(|slot| (id, slot)))
+                .collect();
+            (to_start, stopped)
+        };
+        for (id, slot) in stopped {
+            println!("capture '{id}': no longer needed, stopping");
+            drop(slot); // Joins the thread and closes the camera.
+        }
+        for config in to_start {
+            println!("capture '{}': needed, starting", config.id);
+            // A missing camera keeps retrying in the background (e.g. the
+            // capture card is plugged in later) for as long as it's needed.
+            match start_capture(&config, true) {
+                Ok(slot) => {
+                    self.lock()?.captures.insert(config.id.clone(), slot);
+                }
+                Err(err) => eprintln!("failed to start capture '{}': {err}", config.id),
+            }
+        }
+        Ok(())
     }
 
     pub fn create_device(&self, request: CreateDeviceRequest) -> AppResult<DeviceView> {
@@ -494,6 +586,28 @@ impl AppState {
 
     pub fn capture_view(&self, id: &str) -> AppResult<CaptureView> {
         self.lock()?.capture_view(id)
+    }
+
+    /// Formats the input's camera offers. A running input reports what its
+    /// camera listed when it opened; an idle one is opened briefly to ask
+    /// (slow, so call off the async runtime).
+    pub fn capture_formats(&self, id: &str) -> AppResult<Vec<CaptureFormat>> {
+        // `capture_ops` stops the input starting (and opening the same
+        // camera) while we probe it.
+        let _ops = self.lock_capture_ops()?;
+        let (camera_index, camera_name) = {
+            let inner = self.lock()?;
+            let capture = inner
+                .config
+                .capture(id)
+                .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
+            if let Some(slot) = inner.captures.get(id) {
+                return Ok(slot.results.formats());
+            }
+            (capture.camera_index, capture.camera_name.clone())
+        };
+        web_capture::probe_formats(camera_index, camera_name.as_deref())
+            .map_err(|err| AppError::Capture(format!("could not read camera formats: {err}")))
     }
 
     /// Average ~1 s of raw frames from the capture into a new no-signal
@@ -630,6 +744,53 @@ impl Inner {
             path: self.config_path.clone(),
             config: self.config.clone(),
         }
+    }
+
+    /// Captures something needs right now: the input of every powered
+    /// device whose selected source syncs from a capture, plus any a page is
+    /// watching.
+    fn wanted_captures(&self, now: Instant) -> HashSet<String> {
+        let mut wanted: HashSet<String> = self
+            .config
+            .devices
+            .iter()
+            .filter(|device| device.powered)
+            .filter_map(|device| match device.selected() {
+                Some(SourceConfig::Capture { capture_id, .. }) => Some(capture_id.clone()),
+                _ => None,
+            })
+            .collect();
+        wanted.extend(
+            self.watchers
+                .iter()
+                .filter(|(_, until)| **until > now)
+                .map(|(id, _)| id.clone()),
+        );
+        wanted
+    }
+
+    /// Which captures to start (configs) and which running ones to stop (ids).
+    fn plan_captures(&mut self, now: Instant) -> (Vec<CaptureConfig>, Vec<String>) {
+        self.watchers.retain(|_, until| *until > now);
+        let wanted = self.wanted_captures(now);
+        let to_start = self
+            .config
+            .captures
+            .iter()
+            .filter(|c| wanted.contains(&c.id) && !self.captures.contains_key(&c.id))
+            .cloned()
+            .collect();
+        let configured: HashSet<&str> =
+            self.config.captures.iter().map(|c| c.id.as_str()).collect();
+        let to_stop = idle_captures(
+            self.captures
+                .keys()
+                .filter(|id| configured.contains(id.as_str())),
+            &wanted,
+            &mut self.idle_since,
+            now,
+        );
+        (to_start, to_stop)
     }
 
     fn tick(&mut self, now: Instant) {
@@ -796,6 +957,9 @@ impl Inner {
         }
         if let Some(fps) = patch.fps {
             next.fps = fps;
+        }
+        if let Some(resolution) = patch.resolution {
+            next.resolution = resolution;
         }
         if let Some(processor) = patch.processor.clone() {
             next.processor = processor;
@@ -1012,6 +1176,7 @@ impl Inner {
                 )
             }),
             samples: frame.map(|f| f.samples.iter().map(|pixel| pixel.0).collect()),
+            running: slot.is_some(),
             live: slot.is_some_and(|slot| slot.results.camera_open()),
             signal: slot
                 .map(|slot| SignalView::from_status(slot.results.signal_at(now), now))
@@ -1048,6 +1213,7 @@ impl Inner {
         let now = Instant::now();
         CaptureView {
             config: capture.clone(),
+            running: slot.is_some(),
             live: slot.is_some_and(|slot| slot.results.camera_open()),
             layout: slot
                 .and_then(|slot| slot.results.latest())
@@ -1061,6 +1227,7 @@ impl Inner {
             signal: slot
                 .map(|slot| SignalView::from_status(slot.results.signal_at(now), now))
                 .unwrap_or_else(SignalView::not_running),
+            active_format: slot.and_then(|slot| slot.results.active_format()),
         }
     }
 
@@ -1134,11 +1301,62 @@ impl Inner {
     }
 }
 
+fn size_of(resolution: Option<crate::config::CaptureResolution>) -> Option<(u32, u32)> {
+    resolution.map(|r| (r.width, r.height))
+}
+
+/// Scale `capture`'s box size and padding from one camera resolution to
+/// another so they cover the same part of the picture. Returns whether
+/// anything changed.
+fn rescale_for_resolution(
+    capture: &mut CaptureConfig,
+    from: Option<(u32, u32)>,
+    to: Option<(u32, u32)>,
+) -> bool {
+    let (Some(from), Some(to)) = (from, to) else {
+        return false;
+    };
+    if from == to || from.0 == 0 || from.1 == 0 {
+        return false;
+    }
+    let (fx, fy) = (to.0 as f64 / from.0 as f64, to.1 as f64 / from.1 as f64);
+    let scale =
+        |v: i32, f: f64, min: i32, max: i32| ((v as f64 * f).round() as i32).clamp(min, max);
+    let p = &mut capture.processor;
+    // Same bounds the input settings page accepts.
+    p.sample_size.x = scale(p.sample_size.x, fx, 1, 500);
+    p.sample_size.y = scale(p.sample_size.y, fy, 1, 500);
+    p.padding.x = scale(p.padding.x, fx, 0, 1000);
+    p.padding.y = scale(p.padding.y, fy, 0, 1000);
+    true
+}
+
 /// Open a camera and start its capture thread. Slow (opens hardware), so never
 /// call this while holding the state lock.
 ///
 /// With `keep_retrying`, a camera that can't be opened yet still gets a
 /// capture thread that retries in the background (signal reads `stale`).
+/// Running captures that nothing has wanted for [`IDLE_GRACE`]. Tracks when
+/// each one stopped being wanted in `idle_since`.
+fn idle_captures<'a>(
+    running: impl Iterator<Item = &'a String>,
+    wanted: &HashSet<String>,
+    idle_since: &mut HashMap<String, Instant>,
+    now: Instant,
+) -> Vec<String> {
+    let running: Vec<&String> = running.collect();
+    idle_since.retain(|id, _| !wanted.contains(id) && running.contains(&id));
+    running
+        .into_iter()
+        .filter(|id| !wanted.contains(*id))
+        .filter(|id| {
+            let since = *idle_since.entry((*id).clone()).or_insert(now);
+            now.saturating_duration_since(since) >= IDLE_GRACE
+        })
+        .cloned()
+        .collect()
+}
+
 fn start_capture(config: &CaptureConfig, keep_retrying: bool) -> AppResult<CaptureSlot> {
     let processor = FrameProcessor::from_config(&config.processor);
     WebCapture::start(
@@ -1146,6 +1364,7 @@ fn start_capture(config: &CaptureConfig, keep_retrying: bool) -> AppResult<Captu
         config.camera_index,
         config.camera_name.clone(),
         config.fps,
+        config.resolution,
         processor,
         config.detection.clone(),
         keep_retrying,
@@ -1161,6 +1380,56 @@ pub fn load_state(path: &Path) -> AppResult<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_size_follows_a_resolution_change() {
+        let mut capture = AppConfig::sample().captures.remove(0);
+        capture.processor.sample_size = crate::config::Xy { x: 40, y: 40 };
+        capture.processor.padding = crate::config::Xy { x: 10, y: 0 };
+        assert!(!rescale_for_resolution(
+            &mut capture,
+            None,
+            Some((640, 360))
+        ));
+        assert!(!rescale_for_resolution(
+            &mut capture,
+            Some((640, 360)),
+            Some((640, 360))
+        ));
+        assert!(rescale_for_resolution(
+            &mut capture,
+            Some((1920, 1080)),
+            Some((640, 360))
+        ));
+        assert_eq!(
+            (
+                capture.processor.sample_size.x,
+                capture.processor.sample_size.y
+            ),
+            (13, 13)
+        );
+        assert_eq!(
+            (capture.processor.padding.x, capture.processor.padding.y),
+            (3, 0)
+        );
+    }
+
+    #[test]
+    fn resolution_patch_tells_missing_from_null() {
+        let p: CapturePatch = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.resolution, None);
+        let p: CapturePatch = serde_json::from_str(r#"{"resolution":null}"#).unwrap();
+        assert_eq!(p.resolution, Some(None));
+        let p: CapturePatch =
+            serde_json::from_str(r#"{"resolution":{"width":640,"height":360}}"#).unwrap();
+        assert_eq!(
+            p.resolution,
+            Some(Some(crate::config::CaptureResolution {
+                width: 640,
+                height: 360
+            }))
+        );
+    }
     use crate::config::{AppConfig, DeviceConfig, DeviceKind, DevicePatch, SourceConfig};
     use crate::device::strip::ControlMode;
     use image::Rgb;
@@ -1195,6 +1464,106 @@ mod tests {
         config.save(&path).unwrap();
         let state = AppState::from_config(path.clone(), config).unwrap();
         (state, path)
+    }
+
+    /// Sample config (input "tv", strip-1 syncing from it), nothing started.
+    fn sample_state() -> (AppState, PathBuf) {
+        let path = temp_config_path();
+        let config = AppConfig::sample();
+        config.save(&path).unwrap();
+        let state = AppState::from_config(path.clone(), config).unwrap();
+        (state, path)
+    }
+
+    fn planned_starts(state: &AppState, now: Instant) -> Vec<String> {
+        let (start, _) = state.lock().unwrap().plan_captures(now);
+        start.into_iter().map(|c| c.id).collect()
+    }
+
+    #[test]
+    fn captures_start_only_when_a_device_syncs_from_them() {
+        let (state, path) = sample_state();
+        let now = Instant::now();
+        assert!(
+            state.lock().unwrap().captures.is_empty(),
+            "nothing opens a camera at startup"
+        );
+        assert_eq!(planned_starts(&state, now), vec!["tv".to_string()]);
+
+        state.select_source("strip-1", "solid-red").unwrap();
+        assert!(
+            planned_starts(&state, now).is_empty(),
+            "not the selected source"
+        );
+
+        state.select_source("strip-1", "tv-hdmi").unwrap();
+        state
+            .update_device(
+                "strip-1",
+                DevicePatch {
+                    powered: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(planned_starts(&state, now).is_empty(), "device is off");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn watching_keeps_a_capture_wanted_for_the_lease() {
+        let (state, path) = sample_state();
+        state.select_source("strip-1", "solid-red").unwrap();
+        let view = state.watch_capture("tv").unwrap();
+        assert!(!view.running);
+        let now = Instant::now();
+        assert_eq!(planned_starts(&state, now), vec!["tv".to_string()]);
+        assert!(planned_starts(&state, now + WATCH_LEASE + Duration::from_secs(1)).is_empty());
+        assert!(matches!(
+            state.watch_capture("nope"),
+            Err(AppError::NotFound(_))
+        ));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn idle_captures_stop_after_the_grace_period() {
+        let running = ["a".to_string(), "b".to_string()];
+        let wanted: HashSet<String> = ["a".to_string()].into();
+        let mut idle = HashMap::new();
+        let t0 = Instant::now();
+        assert!(idle_captures(running.iter(), &wanted, &mut idle, t0).is_empty());
+        assert!(idle_captures(running.iter(), &wanted, &mut idle, t0 + IDLE_GRACE / 2).is_empty());
+        assert_eq!(
+            idle_captures(running.iter(), &wanted, &mut idle, t0 + IDLE_GRACE),
+            vec!["b".to_string()]
+        );
+        // Wanted again before the grace ran out: the clock resets.
+        let both: HashSet<String> = ["a".to_string(), "b".to_string()].into();
+        idle_captures(running.iter(), &both, &mut idle, t0 + IDLE_GRACE);
+        assert!(idle.is_empty());
+    }
+
+    #[test]
+    fn adding_or_editing_an_idle_input_never_opens_a_camera() {
+        let (state, path) = test_state();
+        let mut config = AppConfig::sample().captures.remove(0);
+        config.camera_index = 97; // no such camera: opening it would fail
+        state.add_capture(config).unwrap();
+        state
+            .update_capture(
+                "tv",
+                CapturePatch {
+                    camera_index: Some(98),
+                    fps: Some(15),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let view = state.capture_view("tv").unwrap();
+        assert!(!view.running);
+        assert_eq!((view.config.camera_index, view.config.fps), (98, 15));
+        cleanup(&path);
     }
 
     #[test]

@@ -29,11 +29,17 @@ export const SIGNAL_REASONS: Record<string, string> = {
 	frozen: 'Picture frozen'
 };
 
-/** Status of a video input: camera closed → Offline, no picture → No video, else Live. */
+/**
+ * Status of a video input: not needed → Idle, camera closed → Offline,
+ * no picture → No video, else Live.
+ */
 export function captureStatus(
-	view: { live: boolean; signal?: SignalStatus | null } | null | undefined
+	view: { running?: boolean; live: boolean; signal?: SignalStatus | null } | null | undefined
 ): Status {
-	if (!view || !view.live) return { label: 'Offline', tone: 'off', detail: 'Camera isn’t running' };
+	if (view?.running === false) {
+		return { label: 'Idle', tone: 'off', detail: 'Starts when a device syncs from it' };
+	}
+	if (!view || !view.live) return { label: 'Offline', tone: 'off', detail: 'Camera isn’t open' };
 	const signal = view.signal;
 	if (signal?.state === 'no_signal') {
 		const reason = signal.reason ? (SIGNAL_REASONS[signal.reason] ?? signal.reason) : undefined;

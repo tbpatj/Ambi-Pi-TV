@@ -9,8 +9,8 @@
 	import {
 		ApiError,
 		deleteNoSignalScreen,
-		getCapture,
 		learnNoSignalScreen,
+		requestCaptureWatch,
 		patchCaptureDetection
 	} from '$lib/api';
 	import Button from '$lib/components/input/Button.svelte';
@@ -26,13 +26,18 @@
 	/** Local copy the controls edit; saved whole with PATCH. */
 	let detection = $state<SignalDetection | null>(null);
 
+	function applyView(next: CaptureView) {
+		view = next;
+		loadError = '';
+		if (!detection && next.detection) detection = structuredClone(next.detection);
+	}
+
+	// Detection needs live frames, so this panel keeps the input running
+	// (watching it) while open. Each renewal also returns the latest status.
 	async function fetchCapture() {
 		if (!captureId) return;
 		try {
-			const next = await getCapture(captureId);
-			view = next;
-			loadError = '';
-			if (!detection && next.detection) detection = structuredClone(next.detection);
+			applyView(await requestCaptureWatch(captureId));
 		} catch (error) {
 			if (!view) loadError = error instanceof Error ? error.message : 'Could not load the input';
 		}
@@ -61,7 +66,8 @@
 		ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
 	const signal = $derived<SignalStatus | undefined>(view?.signal);
 	const statusText = $derived.by(() => {
-		if (!signal) return view && !view.live ? 'Input not running' : 'Checking…';
+		if (view && !view.live) return 'Waiting for the camera…';
+		if (!signal) return 'Checking…';
 		if (signal.state === 'live') return `Video for ${seconds(signal.since_ms)}`;
 		const reason = signal.reason ? (REASONS[signal.reason] ?? signal.reason) : 'No signal';
 		return `${reason} · ${seconds(signal.since_ms)}`;

@@ -137,12 +137,16 @@ pub fn apply_edge_mapping(
         mapping.edge_end.clamp(0.0, 1.0),
     );
 
+    // Padding LEDs sit outside the screen: positions before `pad_start` clamp
+    // to the start colour, after `span - pad_end` to the end colour, and the
+    // screen part is spread across the rest (fractional boundaries included).
+    let span = (led_n - 1) as f32;
+    let pad_start = mapping.pad_start.max(0.0);
+    let screen = span - pad_start - mapping.pad_end.max(0.0);
+    let inv_screen = if screen > 0.0 { 1.0 / screen } else { 0.0 };
+
     for i in 0..led_n {
-        let t = if led_n == 1 {
-            0.0
-        } else {
-            i as f32 / (led_n - 1) as f32
-        };
+        let t = ((i as f32 - pad_start) * inv_screen).clamp(0.0, 1.0);
         let fraction = f0 + (f1 - f0) * t;
         let color = sample_at(edge, fraction * last);
         let led_i = mapping.led_start + sign * i as i32;
@@ -325,7 +329,61 @@ mod tests {
             edge_end: f1,
             led_start: l0,
             led_end: l1,
+            pad_start: 0.0,
+            pad_end: 0.0,
         }
+    }
+
+    fn padded(m: EdgeMapping, pad_start: f32, pad_end: f32) -> EdgeMapping {
+        EdgeMapping {
+            pad_start,
+            pad_end,
+            ..m
+        }
+    }
+
+    /// Bottom edge sampled as 0..=200 red, mapped onto `n` LEDs.
+    fn run(m: EdgeMapping, n: usize) -> Vec<u8> {
+        let (samples, layout) = edge_frame();
+        let mut pixels = vec![rgb(9, 9, 9); n];
+        apply_edge_mapping(&samples, &layout, &m, &mut pixels);
+        pixels.iter().map(|p| p[0]).collect()
+    }
+
+    #[test]
+    fn zero_padding_matches_unpadded() {
+        let m = edge_map(EdgeType::Bottom, 0.0, 1.0, 0, 4);
+        assert_eq!(run(m, 5), vec![0, 50, 100, 150, 200]);
+        assert_eq!(run(padded(m, 0.0, 0.0), 5), run(m, 5));
+    }
+
+    #[test]
+    fn whole_led_padding_draws_out_the_end_colours() {
+        // 7 LEDs, 1 behind the frame at each end: the screen spans LEDs 1..=5.
+        let m = padded(edge_map(EdgeType::Bottom, 0.0, 1.0, 0, 6), 1.0, 1.0);
+        assert_eq!(run(m, 7), vec![0, 0, 50, 100, 150, 200, 200]);
+        // Two padding LEDs at the start both hold the start colour.
+        let m = padded(edge_map(EdgeType::Bottom, 0.0, 1.0, 0, 6), 2.0, 0.0);
+        assert_eq!(run(m, 7), vec![0, 0, 0, 50, 100, 150, 200]);
+    }
+
+    #[test]
+    fn fractional_padding_offsets_the_screen_leds() {
+        // Screen starts 30% of the way from LED 0 to LED 1, so LED 1 is 0.7
+        // into a screen 3.7 LEDs long: 0.7 / 3.7 of the way along.
+        let m = padded(edge_map(EdgeType::Bottom, 0.0, 1.0, 0, 4), 0.3, 0.0);
+        let out = run(m, 5);
+        assert_eq!(out[0], 0);
+        let expect = (200.0 * 0.7 / 3.7_f32).round() as u8;
+        assert_eq!(out[1], expect);
+        assert_eq!(out[4], 200);
+    }
+
+    #[test]
+    fn padding_follows_the_zone_direction_when_reversed() {
+        // led_start = 6 is the From end; its padding sits at the high LEDs.
+        let m = padded(edge_map(EdgeType::Bottom, 0.0, 1.0, 6, 0), 2.0, 0.0);
+        assert_eq!(run(m, 7), vec![200, 150, 100, 50, 0, 0, 0]);
     }
 
     #[test]

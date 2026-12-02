@@ -1,12 +1,13 @@
 pub mod signal;
 
-use crate::config::{EdgeType, Fingerprint, ProcessorConfig, SignalDetection};
+use crate::config::{CaptureResolution, EdgeType, Fingerprint, ProcessorConfig, SignalDetection};
 use crate::frame_processing::{FrameProcessor, SampleLayout};
 use crate::utils::buffer_reader::BufferReader;
 use image::Rgb;
 use nokhwa::pixel_format::RgbFormat;
-use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
-use nokhwa::{Camera, NokhwaError};
+use nokhwa::utils::{CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType};
+use nokhwa::{Camera, FormatDecoder, NokhwaError};
+use serde::Serialize;
 use signal::{SignalDetector, SignalReason, SignalState, SignalStatus};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, mpsc};
@@ -19,6 +20,10 @@ const NO_SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(1000);
 const REOPEN_INTERVAL: Duration = Duration::from_secs(5);
 /// `camera.frame()` failures in a row before the camera is closed and retried.
 const MAX_CONSECUTIVE_FRAME_ERRORS: u32 = 3;
+/// MJPEG frames are decoded at 1/2, 1/4 or 1/8 size, picking the smallest
+/// that is still at least this wide. Edge boxes only average colours, so
+/// the detail lost doesn't matter, and decoding gets several times cheaper.
+const MJPEG_TARGET_WIDTH: u32 = 480;
 /// Frames are "stale" after this long without one (or 3 frame intervals at low fps).
 const MIN_STALE_AFTER: Duration = Duration::from_millis(1000);
 
@@ -39,8 +44,32 @@ pub struct CaptureFrame {
     pub captured_at: Instant,
 }
 
+/// One format a camera offers (or is using).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaptureFormat {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// e.g. "MJPEG", "YUYV", "NV12".
+    pub format: String,
+}
+
+impl CaptureFormat {
+    fn from_nokhwa(format: &CameraFormat) -> Self {
+        Self {
+            width: format.resolution().width(),
+            height: format.resolution().height(),
+            fps: format.frame_rate(),
+            format: format.format().to_string(),
+        }
+    }
+}
+
 struct Shared {
     frame: Option<Arc<CaptureFrame>>,
+    /// What the open camera delivers, and everything it offers.
+    format: Option<CaptureFormat>,
+    formats: Vec<CaptureFormat>,
     status: SignalStatus,
     /// Last time the camera delivered any frame, decoded or not.
     heartbeat: Instant,
@@ -61,6 +90,8 @@ impl CaptureResults {
         Self {
             inner: Arc::new(Mutex::new(Shared {
                 frame: None,
+                format: None,
+                formats: Vec::new(),
                 status: SignalStatus::live(now),
                 heartbeat: now,
                 camera_open: false,
@@ -71,6 +102,26 @@ impl CaptureResults {
 
     pub fn latest(&self) -> Option<Arc<CaptureFrame>> {
         self.inner.lock().ok()?.frame.clone()
+    }
+
+    /// The format the camera is delivering (`None` until it has opened).
+    pub fn active_format(&self) -> Option<CaptureFormat> {
+        self.inner.lock().ok()?.format.clone()
+    }
+
+    /// Formats the camera offers (empty until it has opened).
+    pub fn formats(&self) -> Vec<CaptureFormat> {
+        self.inner
+            .lock()
+            .map(|s| s.formats.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_formats(&self, active: CaptureFormat, all: Vec<CaptureFormat>) {
+        if let Ok(mut shared) = self.inner.lock() {
+            shared.format = Some(active);
+            shared.formats = all;
+        }
     }
 
     pub fn camera_open(&self) -> bool {
@@ -232,6 +283,7 @@ pub struct WebCapture {
     camera_index: u32,
     camera_name: Option<String>,
     fps: u32,
+    resolution: Option<CaptureResolution>,
     processor: FrameProcessor,
     detector: SignalDetector,
     results: CaptureResults,
@@ -319,14 +371,174 @@ fn resolve_camera_index(name: Option<&str>, saved_index: u32) -> Result<u32, Nok
         .ok_or_else(|| NokhwaError::GeneralError(format!("camera '{name}' not connected")))
 }
 
-fn open_camera(camera_index: u32, fps: u32) -> Result<Camera, NokhwaError> {
-    let index = CameraIndex::Index(camera_index);
-    let requested =
-        RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
-    let mut camera = Camera::new(index, requested)?;
+/// Formats we can decode, as offered by the camera, sorted largest first.
+fn decodable_formats(camera: &mut Camera) -> Vec<CameraFormat> {
+    let mut formats: Vec<CameraFormat> = camera
+        .compatible_camera_formats()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| RgbFormat::FORMATS.contains(&f.format()))
+        .collect();
+    // Some backends (macOS AVFoundation in nokhwa 0.10) list nothing; offer
+    // at least the format the camera opened with.
+    if formats.is_empty() {
+        let current = camera.camera_format();
+        if RgbFormat::FORMATS.contains(&current.format()) {
+            formats.push(current);
+        }
+    }
+    formats.sort_by_key(|f| {
+        (
+            std::cmp::Reverse(f.resolution().width() * f.resolution().height()),
+            std::cmp::Reverse(f.frame_rate()),
+            format_rank(f.format()),
+        )
+    });
+    formats.dedup();
+    formats
+}
+
+/// Preference among formats with the same size and frame rate: MJPEG gets
+/// the reduced-scale decode; YUYV/NV12 are cheap to convert too.
+fn format_rank(format: FrameFormat) -> u8 {
+    match format {
+        FrameFormat::MJPEG => 0,
+        FrameFormat::YUYV => 1,
+        FrameFormat::NV12 => 2,
+        _ => 3,
+    }
+}
+
+/// The offered format at exactly `resolution` that best matches `fps`: the
+/// lowest frame rate at or above it, else the highest below it.
+pub fn pick_format(
+    formats: &[CameraFormat],
+    resolution: CaptureResolution,
+    fps: u32,
+) -> Option<CameraFormat> {
+    formats
+        .iter()
+        .filter(|f| {
+            f.resolution().width() == resolution.width
+                && f.resolution().height() == resolution.height
+        })
+        .min_by_key(|f| {
+            let rate = f.frame_rate();
+            let (below, distance) = if rate >= fps {
+                (false, rate - fps)
+            } else {
+                (true, fps - rate)
+            };
+            (below, distance, format_rank(f.format()))
+        })
+        .copied()
+}
+
+/// Open the camera. With a `resolution`, that size is tried once, whether
+/// or not the camera lists it; if the camera rejects it (or delivers a
+/// different size) it is reopened in its default (fastest) format. Returns
+/// what it's delivering and the formats it offers.
+fn open_camera(
+    camera_index: u32,
+    fps: u32,
+    resolution: Option<CaptureResolution>,
+) -> Result<(Camera, CaptureFormat, Vec<CaptureFormat>), NokhwaError> {
+    if let Some(r) = resolution {
+        match open_camera_at(camera_index, fps, r) {
+            Ok(opened) => return Ok(opened),
+            Err(err) => eprintln!(
+                "camera {camera_index}: {}x{} @ {fps} fps not accepted ({err}); using its default format",
+                r.width, r.height
+            ),
+        }
+    }
+    let (mut camera, formats) = new_camera(camera_index)?;
     camera.set_frame_rate(fps)?;
     camera.open_stream()?;
-    Ok(camera)
+    Ok(opened(camera, &formats))
+}
+
+/// The camera in its default format (not streaming yet) and what it offers.
+fn new_camera(camera_index: u32) -> Result<(Camera, Vec<CameraFormat>), NokhwaError> {
+    let requested =
+        RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
+    let mut camera = Camera::new(CameraIndex::Index(camera_index), requested)?;
+    let formats = decodable_formats(&mut camera);
+    Ok((camera, formats))
+}
+
+/// One attempt at `resolution`: the listed format that best matches `fps`,
+/// or (not listed) that size in the camera's default pixel format.
+fn open_camera_at(
+    camera_index: u32,
+    fps: u32,
+    resolution: CaptureResolution,
+) -> Result<(Camera, CaptureFormat, Vec<CaptureFormat>), NokhwaError> {
+    let (mut camera, formats) = new_camera(camera_index)?;
+    let wanted = pick_format(&formats, resolution, fps).unwrap_or_else(|| {
+        CameraFormat::new(
+            nokhwa::utils::Resolution::new(resolution.width, resolution.height),
+            camera.camera_format().format(),
+            fps,
+        )
+    });
+    // Goes straight to the driver, so sizes the camera doesn't list can be
+    // tried too. macOS errors on a size it has no format for; on Linux the
+    // driver may pick a nearby size, which nokhwa reports as an error.
+    #[allow(deprecated)]
+    camera.set_camera_format(wanted)?;
+    camera.open_stream()?;
+    if camera.camera_format().resolution() != wanted.resolution() {
+        return Err(NokhwaError::GeneralError(format!(
+            "camera delivered {}",
+            camera.camera_format().resolution()
+        )));
+    }
+    Ok(opened(camera, &formats))
+}
+
+fn opened(camera: Camera, formats: &[CameraFormat]) -> (Camera, CaptureFormat, Vec<CaptureFormat>) {
+    let active = CaptureFormat::from_nokhwa(&camera.camera_format());
+    let offered = formats.iter().map(CaptureFormat::from_nokhwa).collect();
+    (camera, active, offered)
+}
+
+/// Open a camera just long enough to list its formats (for an input that
+/// isn't running). Slow; call without the state lock.
+pub fn probe_formats(
+    camera_index: u32,
+    camera_name: Option<&str>,
+) -> Result<Vec<CaptureFormat>, NokhwaError> {
+    let index = resolve_camera_index(camera_name, camera_index)?;
+    let (_camera, formats) = new_camera(index)?;
+    Ok(formats.iter().map(CaptureFormat::from_nokhwa).collect())
+}
+
+/// Largest power-of-two divisor (1, 2, 4 or 8) that keeps `width / d` at or
+/// above [`MJPEG_TARGET_WIDTH`].
+fn mjpeg_scale_divisor(width: u32) -> u32 {
+    let mut d = 1;
+    while d < 8 && width / (d * 2) >= MJPEG_TARGET_WIDTH {
+        d *= 2;
+    }
+    d
+}
+
+/// Decode an MJPEG frame at reduced scale into `out` (RGB888). Returns the
+/// decoded width, height and the divisor used.
+fn decode_mjpeg_scaled(data: &[u8], out: &mut Vec<u8>) -> std::io::Result<(u32, u32, u32)> {
+    let mut decompress = mozjpeg::Decompress::new_mem(data)?;
+    let divisor = mjpeg_scale_divisor(decompress.width() as u32);
+    decompress.scale((8 / divisor) as u8);
+    // Colours are averaged over boxes, so the cheaper paths are fine.
+    decompress.do_fancy_upsampling(false);
+    decompress.dct_method(mozjpeg::DctMethod::IntegerFast);
+    let mut started = decompress.rgb()?;
+    let (width, height) = (started.width(), started.height());
+    out.resize(width * height * BufferReader::BYTES_PER_PIXEL, 0);
+    started.read_scanlines_into::<u8>(out)?;
+    started.finish()?;
+    Ok((width as u32, height as u32, divisor))
 }
 
 impl WebCapture {
@@ -342,6 +554,7 @@ impl WebCapture {
             camera_index,
             None,
             fps,
+            None,
             processor,
             detection,
             CaptureResults::new(stale_after_for_fps(fps)),
@@ -358,6 +571,7 @@ impl WebCapture {
         camera_index: u32,
         camera_name: Option<String>,
         fps: u32,
+        resolution: Option<CaptureResolution>,
         processor: FrameProcessor,
         detection: SignalDetection,
         keep_retrying: bool,
@@ -380,6 +594,7 @@ impl WebCapture {
                     camera_index,
                     camera_name,
                     fps,
+                    resolution,
                     processor,
                     detection,
                     thread_results,
@@ -420,6 +635,7 @@ impl WebCapture {
         camera_index: u32,
         camera_name: Option<String>,
         fps: u32,
+        resolution: Option<CaptureResolution>,
         processor: FrameProcessor,
         detection: SignalDetection,
         results: CaptureResults,
@@ -430,6 +646,7 @@ impl WebCapture {
             camera_index,
             camera_name,
             fps,
+            resolution,
             processor,
             detector: SignalDetector::new(detection, Instant::now()),
             results,
@@ -447,10 +664,16 @@ impl WebCapture {
 
     fn open(&mut self) -> Result<(), NokhwaError> {
         let index = resolve_camera_index(self.camera_name.as_deref(), self.camera_index)?;
-        let camera = open_camera(index, self.fps)?;
+        let (camera, active, offered) = open_camera(index, self.fps, self.resolution)?;
+        println!(
+            "capture '{}': camera {index} delivering {}x{} {} @ {} fps",
+            self.name, active.width, active.height, active.format, active.fps
+        );
+        self.results.set_formats(active, offered);
         self.camera_index = index;
         self.camera = Some(camera);
         self.last_processed = None;
+        self.logged_format = false;
         self.results.heartbeat(Instant::now());
         self.results.set_camera_open(true);
         Ok(())
@@ -495,36 +718,53 @@ impl WebCapture {
         self.last_processed = Some(now);
 
         self.frame_count += 1;
-        let width = frame.resolution().width();
-        let height = frame.resolution().height();
+        let source_format = frame.source_frame_format();
 
         // `frame.buffer()` is the camera's native format (MJPEG, YUYV, NV12, ...),
-        // not RGB. Decode into a reused RGB888 buffer before sampling.
-        let rgb_len = width as usize * height as usize * BufferReader::BYTES_PER_PIXEL;
-        if self.rgb_buffer.len() != rgb_len {
-            self.rgb_buffer.resize(rgb_len, 0);
-        }
+        // not RGB. Decode into a reused RGB888 buffer before sampling. MJPEG
+        // is decoded at reduced scale; other formats at full size.
+        let decoded = if source_format == FrameFormat::MJPEG {
+            decode_mjpeg_scaled(frame.buffer(), &mut self.rgb_buffer).map_err(|e| e.to_string())
+        } else {
+            let width = frame.resolution().width();
+            let height = frame.resolution().height();
+            let rgb_len = width as usize * height as usize * BufferReader::BYTES_PER_PIXEL;
+            if self.rgb_buffer.len() != rgb_len {
+                self.rgb_buffer.resize(rgb_len, 0);
+            }
+            frame
+                .decode_image_to_buffer::<RgbFormat>(&mut self.rgb_buffer)
+                .map(|()| (width, height, 1))
+                .map_err(|e| e.to_string())
+        };
+        let (width, height, scale) = match decoded {
+            Ok(dims) => dims,
+            Err(err) => {
+                // One corrupt frame shouldn't close the camera; log at most every 5 s.
+                let quiet = self
+                    .last_decode_error_log
+                    .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5));
+                if !quiet {
+                    eprintln!("capture '{}': frame decode failed: {err}", self.name);
+                    self.last_decode_error_log = Some(now);
+                }
+                return Ok(None);
+            }
+        };
         if !self.logged_format {
             println!(
-                "camera source format: {:?} {}x{}",
-                frame.source_frame_format(),
+                "capture '{}': {:?} {}x{} decoded at {}x{} (1/{scale})",
+                self.name,
+                source_format,
+                frame.resolution().width(),
+                frame.resolution().height(),
                 width,
                 height
             );
             self.logged_format = true;
         }
-        if let Err(err) = frame.decode_image_to_buffer::<RgbFormat>(&mut self.rgb_buffer) {
-            // One corrupt frame shouldn't close the camera; log at most every 5 s.
-            let quiet = self
-                .last_decode_error_log
-                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5));
-            if !quiet {
-                eprintln!("capture '{}': frame decode failed: {err}", self.name);
-                self.last_decode_error_log = Some(now);
-            }
-            return Ok(None);
-        }
-        let buffer = BufferReader::new(&self.rgb_buffer, width, height);
+        let rgb_len = width as usize * height as usize * BufferReader::BYTES_PER_PIXEL;
+        let buffer = BufferReader::new(&self.rgb_buffer, width, height).with_scale(scale);
 
         let process_start = Instant::now();
         let layout = self.processor.layout();
@@ -749,6 +989,72 @@ mod tests {
         assert_eq!(fp.bottom, vec![[0, 20, 0], [0, 30, 0]]);
         assert_eq!(fp.left, vec![[2, 2, 2]]);
         assert_eq!(fp.right, vec![[3, 3, 3]]);
+    }
+
+    fn fmt(w: u32, h: u32, fps: u32, f: FrameFormat) -> CameraFormat {
+        CameraFormat::new(nokhwa::utils::Resolution::new(w, h), f, fps)
+    }
+
+    #[test]
+    fn picks_the_closest_frame_rate_at_the_requested_size() {
+        let formats = [
+            fmt(1920, 1080, 30, FrameFormat::MJPEG),
+            fmt(1280, 720, 60, FrameFormat::MJPEG),
+            fmt(1280, 720, 10, FrameFormat::YUYV),
+            fmt(1280, 720, 30, FrameFormat::YUYV),
+            fmt(1280, 720, 30, FrameFormat::MJPEG),
+        ];
+        let r = |width, height| CaptureResolution { width, height };
+        // Exact fps; MJPEG wins the tie.
+        assert_eq!(
+            pick_format(&formats, r(1280, 720), 30),
+            Some(fmt(1280, 720, 30, FrameFormat::MJPEG))
+        );
+        // Nothing at 45: the next rate up beats the one below.
+        assert_eq!(
+            pick_format(&formats, r(1280, 720), 45).map(|f| f.frame_rate()),
+            Some(60)
+        );
+        // Above everything offered: the highest below.
+        assert_eq!(
+            pick_format(&formats, r(1920, 1080), 60).map(|f| f.frame_rate()),
+            Some(30)
+        );
+        assert_eq!(pick_format(&formats, r(640, 480), 30), None);
+    }
+
+    #[test]
+    fn mjpeg_divisor_keeps_frames_at_least_target_wide() {
+        assert_eq!(mjpeg_scale_divisor(3840), 8);
+        assert_eq!(mjpeg_scale_divisor(1920), 4);
+        assert_eq!(mjpeg_scale_divisor(1280), 2);
+        assert_eq!(mjpeg_scale_divisor(960), 2);
+        assert_eq!(mjpeg_scale_divisor(640), 1);
+    }
+
+    #[test]
+    fn scaled_mjpeg_decode_keeps_colours() {
+        // 1920x1080: left half red, right half blue.
+        let (w, h) = (1920u32, 1080u32);
+        let img = image::RgbImage::from_fn(w, h, |x, _| {
+            if x < w / 2 {
+                image::Rgb([220, 20, 20])
+            } else {
+                image::Rgb([20, 20, 220])
+            }
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+            .encode(img.as_raw(), w, h, image::ColorType::Rgb8)
+            .unwrap();
+        let mut out = Vec::new();
+        let (dw, dh, divisor) = decode_mjpeg_scaled(&jpeg, &mut out).unwrap();
+        assert_eq!((dw, dh, divisor), (480, 270, 4));
+        assert_eq!(out.len(), 480 * 270 * 3);
+        let px = |x: usize, y: usize| &out[(y * 480 + x) * 3..(y * 480 + x) * 3 + 3];
+        let close = |a: &[u8], b: [u8; 3]| a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 12);
+        assert!(close(px(100, 135), [220, 20, 20]), "{:?}", px(100, 135));
+        assert!(close(px(380, 135), [20, 20, 220]), "{:?}", px(380, 135));
     }
 
     fn cam(index: u32, name: &str) -> DetectedCamera {

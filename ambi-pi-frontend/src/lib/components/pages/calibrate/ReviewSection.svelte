@@ -72,6 +72,9 @@
 						<span class="flex items-center gap-2 text-slate-300">
 							<span class="size-2.5 rounded-full" style="background: {s.color.css}"></span>
 							{formatPercent(s.edgeStart)}–{formatPercent(s.edgeEnd)}
+							{#if s.padStart > 0 || s.padEnd > 0}
+								<span class="text-amber-400/80">pad {s.padStart}/{s.padEnd}</span>
+							{/if}
 						</span>
 						<span class="font-mono text-slate-300">
 							LED {s.reversed ? s.ledEnd : s.ledStart} → {s.reversed ? s.ledStart : s.ledEnd}

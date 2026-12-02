@@ -84,6 +84,34 @@ impl AspectRatio {
     }
 }
 
+/// A camera resolution in pixels.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct CaptureResolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl CaptureResolution {
+    pub fn validate(&self) -> AppResult<()> {
+        if (1..=7680).contains(&self.width) && (1..=4320).contains(&self.height) {
+            Ok(())
+        } else {
+            Err(AppError::Invalid(
+                "resolution: width must be 1-7680 and height 1-4320".into(),
+            ))
+        }
+    }
+}
+
+/// Lets a patch field tell "missing" (`None`) apart from `null` (`Some(None)`).
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProcessorConfig {
     pub iterations: Xy<i32>,
@@ -186,6 +214,11 @@ pub struct CaptureConfig {
     #[serde(default)]
     pub camera_name: Option<String>,
     pub fps: u32,
+    /// Resolution to ask the camera for. `null` = the camera's fastest
+    /// format (usually its largest). `sample_size` and `padding` are in
+    /// pixels of whatever resolution the camera delivers.
+    #[serde(default)]
+    pub resolution: Option<CaptureResolution>,
     pub processor: ProcessorConfig,
     /// No-signal detection settings. Also accepted as `signal` on input.
     #[serde(default, alias = "signal")]
@@ -194,6 +227,9 @@ pub struct CaptureConfig {
 
 impl CaptureConfig {
     pub fn validate(&self) -> AppResult<()> {
+        if let Some(resolution) = &self.resolution {
+            resolution.validate()?;
+        }
         if let Some(aspect) = &self.processor.aspect_ratio {
             aspect.validate()?;
         }
@@ -224,6 +260,9 @@ pub struct CapturePatch {
     pub camera_index: Option<u32>,
     pub camera_name: Option<String>,
     pub fps: Option<u32>,
+    /// Missing = unchanged; `null` = back to the camera's default format.
+    #[serde(default, deserialize_with = "double_option")]
+    pub resolution: Option<Option<CaptureResolution>>,
     pub processor: Option<ProcessorConfig>,
     /// Replaces the whole detection config. Also accepted as `signal`.
     #[serde(default, alias = "signal")]
@@ -260,6 +299,17 @@ pub struct EdgeMapping {
     pub edge_end: f32,
     pub led_start: i32,
     pub led_end: i32,
+    /// LEDs (fractional) between `led_start` and where the screen actually
+    /// begins, e.g. behind a TV's frame. They take the `edge_start` colour.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pad_start: f32,
+    /// Same as `pad_start`, at the `led_end` end.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pad_end: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -551,6 +601,18 @@ impl DeviceConfig {
                             self.id
                         )));
                     }
+                    let span = (m.led_end - m.led_start).unsigned_abs() as f32;
+                    let pad_ok = |f: f32| f.is_finite() && f >= 0.0;
+                    if !pad_ok(m.pad_start)
+                        || !pad_ok(m.pad_end)
+                        || (m.pad_start + m.pad_end > 0.0 && m.pad_start + m.pad_end >= span)
+                    {
+                        return Err(AppError::Invalid(format!(
+                            "source '{}' on device '{}': zone padding must be 0 or more and leave some LEDs behind the screen",
+                            source.id(),
+                            self.id
+                        )));
+                    }
                 }
             }
         }
@@ -744,7 +806,7 @@ impl DevicePatch {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AppConfig {
     #[serde(default)]
     pub captures: Vec<CaptureConfig>,
@@ -760,6 +822,7 @@ impl AppConfig {
                 camera_index: 0,
                 camera_name: None,
                 fps: 30,
+                resolution: None,
                 processor: ProcessorConfig::default_tv(),
                 detection: SignalDetection::default(),
             }],
@@ -871,7 +934,8 @@ impl AppConfig {
             config.save(path)?;
             return Ok(config);
         }
-        let config = Self::sample();
+        // Fresh install: nothing configured; devices and inputs are added from the app.
+        let config = Self::default();
         config.save(path)?;
         Ok(config)
     }
@@ -1348,6 +1412,8 @@ mod tests {
                 edge_end: 1.5,
                 led_start: 0,
                 led_end: 5,
+                pad_start: 0.0,
+                pad_end: 0.0,
             }],
         }];
         device.selected_source = "s".into();
@@ -1355,6 +1421,34 @@ mod tests {
             device.validate_sources(),
             Err(AppError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn zone_padding_is_validated_and_optional() {
+        let json = r#"{ "edge": "top", "edge_start": 0.0, "edge_end": 1.0, "led_start": 0, "led_end": 5 }"#;
+        let m: EdgeMapping = serde_json::from_str(json).unwrap();
+        assert_eq!((m.pad_start, m.pad_end), (0.0, 0.0));
+        assert!(!serde_json::to_string(&m).unwrap().contains("pad_"));
+
+        let check = |pad_start: f32, pad_end: f32| {
+            let mut device = strip("d", 18);
+            device.sources = vec![SourceConfig::Capture {
+                id: "s".into(),
+                capture_id: "tv".into(),
+                mappings: vec![],
+                edge_mappings: vec![EdgeMapping {
+                    pad_start,
+                    pad_end,
+                    ..m
+                }],
+            }];
+            device.selected_source = "s".into();
+            device.validate_sources()
+        };
+        assert!(check(1.3, 0.5).is_ok());
+        assert!(check(-0.1, 0.0).is_err());
+        assert!(check(3.0, 2.0).is_err(), "no LEDs left behind the screen");
+        assert!(check(f32::NAN, 0.0).is_err());
     }
 
     #[test]
@@ -1368,6 +1462,7 @@ mod tests {
             camera_index: 0,
             camera_name: None,
             fps: 30,
+            resolution: None,
             processor: ProcessorConfig::default_tv(),
             detection: SignalDetection::default(),
         };

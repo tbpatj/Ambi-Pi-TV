@@ -22,6 +22,23 @@ impl ProcessorParams {
         }
     }
 
+    /// The same params for a frame decoded at `1/factor` size: box size and
+    /// padding are in camera pixels, so divide them (boxes at least 1 px).
+    pub fn downscaled(&self, factor: u32) -> Self {
+        if factor <= 1 {
+            return self.clone();
+        }
+        let f = factor as f64;
+        let div = |v: i32| (v as f64 / f).round() as i32;
+        let mut p = self.clone();
+        p.sample_size = crate::utils::Vec2::new(
+            div(self.sample_size.x).max(1),
+            div(self.sample_size.y).max(1),
+        );
+        p.padding = crate::utils::Vec2::new(div(self.padding.x), div(self.padding.y));
+        p
+    }
+
     /// Bars to skip on each side so sampling covers only the picture area:
     /// top/bottom bars (y) when the picture is wider than the frame, left/right
     /// bars (x) when it's narrower. Zero without an aspect ratio.

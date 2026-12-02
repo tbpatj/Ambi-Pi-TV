@@ -20,6 +20,15 @@ export interface Segment {
 	ledStart: number;
 	ledEnd: number;
 	reversed: boolean;
+	/**
+	 * LEDs (one decimal) between the zone's first LED (at `edgeStart`) and
+	 * where the screen actually begins, e.g. behind the TV's frame. Those
+	 * LEDs hold the start colour. 0.3 = the screen starts 30% of the way
+	 * from the first LED to the second.
+	 */
+	padStart: number;
+	/** Same at the `edgeEnd` end. */
+	padEnd: number;
 	color: SegmentColor;
 }
 
@@ -79,6 +88,19 @@ const newId = () => `seg-${Date.now().toString(36)}-${nextId++}`;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const round1 = (v: number) => Math.round(v * 10) / 10;
+
+/** Most padding a zone can take at one end, leaving at least 0.1 LED of screen. */
+export function maxPadding(segment: Segment, otherEnd: number): number {
+	return Math.max(0, round1(ledSpan(segment) - 1 - otherEnd - 0.1));
+}
+
+/** Padding clamped so the zone keeps some screen, e.g. after its LED range shrank. */
+export function clampPadding(segment: Segment): { padStart: number; padEnd: number } {
+	const padStart = Math.min(round1(Math.max(0, segment.padStart)), maxPadding(segment, 0));
+	const padEnd = Math.min(round1(Math.max(0, segment.padEnd)), maxPadding(segment, padStart));
+	return { padStart, padEnd };
+}
 
 export function nextColor(segments: Segment[]): SegmentColor {
 	const used = new Set(segments.map((s) => s.color.name));
@@ -152,6 +174,8 @@ export function createWholeEdgeSegment(
 		ledStart: start,
 		ledEnd: end,
 		reversed: false,
+		padStart: 0,
+		padEnd: 0,
 		color: nextColor(segments)
 	};
 }
@@ -185,6 +209,8 @@ export function createSegmentInGap(
 		ledStart: start,
 		ledEnd: end,
 		reversed: false,
+		padStart: 0,
+		padEnd: 0,
 		color: nextColor(segments)
 	};
 }
@@ -226,6 +252,8 @@ export function splitEdge(
 			ledStart: ledFrom,
 			ledEnd: Math.max(ledFrom, ledTo),
 			reversed: false,
+			padStart: 0,
+			padEnd: 0,
 			color: nextColor([...others, ...created])
 		});
 	}
@@ -233,13 +261,18 @@ export function splitEdge(
 }
 
 export function toEdgeMappings(segments: Segment[]): EdgeMapping[] {
-	return segments.map((s) => ({
-		edge: s.edge,
-		edge_start: round3(clamp(s.edgeStart, 0, 1)),
-		edge_end: round3(clamp(s.edgeEnd, 0, 1)),
-		led_start: s.reversed ? s.ledEnd : s.ledStart,
-		led_end: s.reversed ? s.ledStart : s.ledEnd
-	}));
+	return segments.map((s) => {
+		const { padStart, padEnd } = clampPadding(s);
+		return {
+			edge: s.edge,
+			edge_start: round3(clamp(s.edgeStart, 0, 1)),
+			edge_end: round3(clamp(s.edgeEnd, 0, 1)),
+			led_start: s.reversed ? s.ledEnd : s.ledStart,
+			led_end: s.reversed ? s.ledStart : s.ledEnd,
+			...(padStart > 0 && { pad_start: padStart }),
+			...(padEnd > 0 && { pad_end: padEnd })
+		};
+	});
 }
 
 /** Rebuild editable segments from a saved capture source. */
@@ -252,9 +285,12 @@ export function segmentsFromSource(source: SourceConfig | undefined): Segment[] 
 		let edgeEnd = m.edge_end;
 		let ledAtStart = m.led_start;
 		let ledAtEnd = m.led_end;
+		let padStart = m.pad_start ?? 0;
+		let padEnd = m.pad_end ?? 0;
 		if (edgeStart > edgeEnd) {
 			[edgeStart, edgeEnd] = [edgeEnd, edgeStart];
 			[ledAtStart, ledAtEnd] = [ledAtEnd, ledAtStart];
+			[padStart, padEnd] = [padEnd, padStart];
 		}
 		segments.push({
 			id: newId(),
@@ -264,17 +300,34 @@ export function segmentsFromSource(source: SourceConfig | undefined): Segment[] 
 			ledStart: Math.min(ledAtStart, ledAtEnd),
 			ledEnd: Math.max(ledAtStart, ledAtEnd),
 			reversed: ledAtStart > ledAtEnd,
+			padStart,
+			padEnd,
 			color: nextColor(segments)
 		});
 	}
 	return segments;
 }
 
+/** Lights the LEDs in a zone's padding (behind the TV frame) in the preview. */
+const PADDING_RGB: [number, number, number] = [255, 110, 0];
+
+/**
+ * How much of LED `i` (0 = the zone's first LED) is in the padding, 0–1.
+ * LEDs fully past the screen edge are 1; the one the edge falls just past
+ * blends by the fraction, so every 0.1 step is visible on the strip.
+ */
+export function paddingAmount(segment: Segment, i: number): number {
+	const { padStart, padEnd } = clampPadding(segment);
+	const last = ledSpan(segment) - 1;
+	return Math.max(clamp(padStart - i, 0, 1), clamp(padEnd - (last - i), 0, 1));
+}
+
 /**
  * Pixels for the live preview on the real strip: each segment in its colour,
  * the one being edited at full brightness and the rest dimmed, everything
- * else off. The first LED of the active segment flashes white so you can see
- * which way it runs.
+ * else off. Padding LEDs show amber. The first LED of the active segment
+ * flashes white so you can see which way it runs (unless it's padding, where
+ * the amber already shows the start).
  */
 export function previewPixels(
 	ledCount: number,
@@ -296,10 +349,18 @@ export function previewPixels(
 			Math.round(s.color.rgb[1] * scale),
 			Math.round(s.color.rgb[2] * scale)
 		];
-		const lo = clamp(Math.min(s.ledStart, s.ledEnd), 0, ledCount - 1);
-		const hi = clamp(Math.max(s.ledStart, s.ledEnd), 0, ledCount - 1);
-		for (let i = lo; i <= hi; i++) pixels[i] = color;
-		if (active && markStart) {
+		const lo = Math.min(s.ledStart, s.ledEnd);
+		const hi = Math.max(s.ledStart, s.ledEnd);
+		for (let led = Math.max(lo, 0); led <= Math.min(hi, ledCount - 1); led++) {
+			// Position from the zone's first LED, which sits at the From end.
+			const pad = paddingAmount(s, s.reversed ? hi - led : led - lo);
+			pixels[led] = color.map((c, k) => Math.round(c + (PADDING_RGB[k] * scale - c) * pad)) as [
+				number,
+				number,
+				number
+			];
+		}
+		if (active && markStart && clampPadding(s).padStart === 0) {
 			const first = clamp(s.reversed ? s.ledEnd : s.ledStart, 0, ledCount - 1);
 			pixels[first] = [255, 255, 255];
 		}

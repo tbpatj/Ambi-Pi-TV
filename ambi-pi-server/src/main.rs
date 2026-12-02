@@ -16,6 +16,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime.block_on(http::serve(http_state));
     });
 
+    // Starts captures when something needs them and stops idle ones. Its
+    // own thread, since opening a camera can take seconds.
+    let capture_state = state.clone();
+    std::thread::Builder::new()
+        .name("capture-reconciler".into())
+        .spawn(move || {
+            loop {
+                if let Err(err) = capture_state.reconcile_captures() {
+                    eprintln!("capture reconcile failed: {err}");
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        })?;
+
     let frame_time = Duration::from_millis(16);
     loop {
         let start = Instant::now();

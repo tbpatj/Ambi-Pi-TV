@@ -24,6 +24,10 @@ export interface EdgeMapping {
 	edge_end: number;
 	led_start: number;
 	led_end: number;
+	/** LEDs (fractional) from `led_start` to where the screen begins; they hold the start colour. */
+	pad_start?: number;
+	/** Same at the `led_end` end. */
+	pad_end?: number;
 }
 
 export type RGB = [number, number, number];
@@ -182,6 +186,21 @@ export interface ProcessorConfig {
 	aspect_ratio?: AspectRatio | null;
 }
 
+/** A camera resolution in pixels. */
+export interface CaptureResolution {
+	width: number;
+	height: number;
+}
+
+/** One format a camera offers, or the one it's delivering. */
+export interface CaptureFormat {
+	width: number;
+	height: number;
+	fps: number;
+	/** e.g. "MJPEG", "YUYV", "NV12". */
+	format: string;
+}
+
 /** What `POST /api/captures` takes. */
 export interface CaptureConfig {
 	id: string;
@@ -189,6 +208,8 @@ export interface CaptureConfig {
 	/** The camera's OS name; the server opens the camera by this name. */
 	camera_name?: string | null;
 	fps: number;
+	/** `null`/missing = the camera's default (fastest) format. */
+	resolution?: CaptureResolution | null;
 	processor: ProcessorConfig;
 	detection?: SignalDetection;
 }
@@ -198,6 +219,9 @@ export interface CapturePatch {
 	camera_index?: number;
 	camera_name?: string;
 	fps?: number;
+	/** `null` goes back to the camera's default. Box size and padding are
+	 * rescaled to match unless `processor` is sent too. */
+	resolution?: CaptureResolution | null;
 	processor?: ProcessorConfig;
 	detection?: SignalDetection;
 }
@@ -217,7 +241,13 @@ export interface CaptureView {
 	/** `null` on inputs saved before cameras were remembered by name. */
 	camera_name?: string | null;
 	fps: number;
+	resolution?: CaptureResolution | null;
 	processor: ProcessorConfig;
+	/** What the camera is delivering while open; missing on older servers. */
+	active_format?: CaptureFormat | null;
+	/** Whether the input is running. Inputs are idle until a device syncs from them or a page watches them. */
+	running?: boolean;
+	/** Whether the camera is open and delivering frames. */
 	live: boolean;
 	layout: CaptureSampleLayout;
 	detection?: SignalDetection;
@@ -267,6 +297,7 @@ export interface AnimationAsset {
 export interface CaptureSamples {
 	samples: [number, number, number][] | null;
 	layout: CaptureSampleLayout;
+	running?: boolean;
 	live: boolean;
 	signal?: SignalStatus;
 }

@@ -6,6 +6,8 @@ import type {
 	AspectRatio,
 	CameraView,
 	CaptureConfig,
+	CaptureFormat,
+	CaptureResolution,
 	LEDDevice,
 	ProcessorConfig
 } from '$lib/types/ledDevice';
@@ -20,6 +22,50 @@ export const DEFAULT_PROCESSOR: ProcessorConfig = {
 };
 
 export const FPS_OPTIONS = [15, 24, 30, 60];
+
+export interface ResolutionOption {
+	/** `"auto"` or `"<width>x<height>"`. */
+	value: string;
+	label: string;
+	resolution: CaptureResolution | null;
+}
+
+export const resolutionKey = (r: CaptureResolution | null | undefined) =>
+	r ? `${r.width}x${r.height}` : 'auto';
+
+/** Common sizes offered even when the camera doesn't list them (some
+ * cameras, and macOS, list few or none). The server tries the chosen size
+ * once and falls back to the camera default if it's refused. */
+export const PRESET_RESOLUTIONS: CaptureResolution[] = [
+	{ width: 1920, height: 1080 },
+	{ width: 1280, height: 720 },
+	{ width: 960, height: 540 },
+	{ width: 640, height: 480 },
+	{ width: 640, height: 360 }
+];
+
+/** "Camera default", then every size the camera lists plus the presets (and
+ * the saved size), largest first. */
+export function resolutionOptions(
+	formats: CaptureFormat[],
+	saved: CaptureResolution | null | undefined
+): ResolutionOption[] {
+	const sizes = new Map<string, CaptureResolution>();
+	const add = (r: CaptureResolution) =>
+		sizes.set(resolutionKey(r), { width: r.width, height: r.height });
+	formats.forEach(add);
+	PRESET_RESOLUTIONS.forEach(add);
+	if (saved) add(saved);
+	const sorted = [...sizes.values()].sort((a, b) => b.width * b.height - a.width * a.height);
+	return [
+		{ value: 'auto', label: 'Camera default', resolution: null },
+		...sorted.map((r) => ({
+			value: resolutionKey(r),
+			label: `${r.width}×${r.height}`,
+			resolution: r
+		}))
+	];
+}
 
 const slug = (text: string) =>
 	text

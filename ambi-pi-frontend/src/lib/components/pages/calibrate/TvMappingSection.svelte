@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getCaptureSamples, setControlModeOnUnload, setPixels } from '$lib/api';
 	import { refreshSoon } from '$lib/animation/sources';
+	import { watchCapture } from '$lib/capture/watch';
 	import { deviceStore } from '$lib/stores/deviceStore';
 	import { STATUS_STYLES, captureStatus } from '$lib/calibration/status';
 	import Button from '$lib/components/input/Button.svelte';
@@ -67,6 +68,9 @@
 		}
 	};
 	onMount(() => {
+		// The input is idle unless something needs it: keep it running while
+		// this page shows its live colours.
+		const stopWatching = watchCapture(capture.id);
 		void pollSamples();
 		pollTimer = setInterval(pollSamples, 500);
 
@@ -79,7 +83,10 @@
 			}
 		};
 		window.addEventListener('pagehide', onPageHide);
-		return () => window.removeEventListener('pagehide', onPageHide);
+		return () => {
+			stopWatching();
+			window.removeEventListener('pagehide', onPageHide);
+		};
 	});
 
 	// --- Live preview on the real strip ------------------------------------

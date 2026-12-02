@@ -6,20 +6,29 @@
 	 */
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { deleteCapture, getCapture, listCameras, patchCapture } from '$lib/api';
+	import {
+		deleteCapture,
+		getCapture,
+		getCaptureFormats,
+		listCameras,
+		patchCapture
+	} from '$lib/api';
 	import { STATUS_STYLES, captureStatus } from '$lib/calibration/status';
 	import {
 		DEFAULT_PROCESSOR,
 		FPS_OPTIONS,
 		aspectKey,
 		aspectOptions,
-		captureUsers
+		captureUsers,
+		resolutionKey,
+		resolutionOptions
 	} from '$lib/capture/inputs';
 	import BreadCrumb from '$lib/components/layout/BreadCrumb.svelte';
 	import SettingRow from '$lib/components/layout/SettingRow.svelte';
 	import { deviceStore } from '$lib/stores/deviceStore';
 	import type {
 		CameraView,
+		CaptureFormat,
 		CapturePatch,
 		CaptureView,
 		ProcessorConfig
@@ -50,8 +59,24 @@
 		}
 	}
 
+	/** What the camera offers; `null` while loading. */
+	let formats = $state<CaptureFormat[] | null>(null);
+	let formatsError = $state('');
+
+	async function loadFormats() {
+		formats = null;
+		formatsError = '';
+		try {
+			formats = await getCaptureFormats(captureId);
+		} catch (error) {
+			formats = [];
+			formatsError = error instanceof Error ? error.message : 'Could not read the camera formats';
+		}
+	}
+
 	onMount(() => {
 		void load();
+		void loadFormats();
 		void listCameras()
 			.then((list) => (cameras = list))
 			.catch(() => {});
@@ -113,13 +138,37 @@
 	const chooseCamera = (value: string) => {
 		const camera = cameras.find((c) => String(c.index) === value);
 		if (!camera) return;
-		void save('camera', { camera_index: camera.index, camera_name: camera.name });
+		void save('camera', { camera_index: camera.index, camera_name: camera.name }).then(loadFormats);
 	};
 	const fpsOptions = $derived(
 		view && !FPS_OPTIONS.includes(view.fps)
 			? [...FPS_OPTIONS, view.fps].sort((a, b) => a - b)
 			: FPS_OPTIONS
 	);
+
+	const resolutionChoices = $derived(resolutionOptions(formats ?? [], view?.resolution));
+	/** Set when the camera refused the chosen size and opened at its default. */
+	const resolutionFallback = $derived.by(() => {
+		const active = view?.active_format;
+		const wanted = view?.resolution;
+		if (!active || !wanted || (active.width === wanted.width && active.height === wanted.height))
+			return '';
+		return `Not supported; using ${active.width}×${active.height}`;
+	});
+	const resolutionDetail = $derived.by(() => {
+		if (savingKey === 'resolution') return 'Reopening the camera…';
+		if (formats === null) return 'Checking the camera…';
+		const active = view?.active_format;
+		if (active) return `Now ${active.width}×${active.height} ${active.format}`;
+		return 'Smaller = less CPU';
+	});
+	/** The server rescales box size and padding to match, so reload them. */
+	const chooseResolution = async (value: string) => {
+		const option = resolutionChoices.find((o) => o.value === value);
+		if (!option) return;
+		await save('resolution', { resolution: option.resolution });
+		await load();
+	};
 
 	// Bounds for the number fields; out-of-range values are refused, not clamped.
 	const LIMITS = {
@@ -323,6 +372,29 @@
 							>
 								{#each fpsOptions as fps (fps)}
 									<option value={fps}>{fps} fps</option>
+								{/each}
+							</select>
+							{@render chevronDown()}
+						</div>
+					</SettingRow>
+					<SettingRow
+						icon="photo_size_select_large"
+						label="Resolution"
+						detail={resolutionDetail}
+						for="input-resolution"
+						error={errors.resolution || resolutionFallback || formatsError}
+						divider
+					>
+						<div class="relative w-32">
+							<select
+								id="input-resolution"
+								value={resolutionKey(view.resolution)}
+								onchange={(e) => chooseResolution((e.currentTarget as HTMLSelectElement).value)}
+								disabled={savingKey === 'resolution' || formats === null}
+								class={select}
+							>
+								{#each resolutionChoices as option (option.value)}
+									<option value={option.value}>{option.label}</option>
 								{/each}
 							</select>
 							{@render chevronDown()}

@@ -1,7 +1,14 @@
 <script lang="ts">
 	import RangeSlider from '$lib/components/input/RangeSlider.svelte';
 	import Stepper from '$lib/components/input/Stepper.svelte';
-	import { EDGE_DIRECTION, formatPercent, ledSpan, type Segment } from '$lib/calibration/mapping';
+	import {
+		EDGE_DIRECTION,
+		clampPadding,
+		formatPercent,
+		ledSpan,
+		maxPadding,
+		type Segment
+	} from '$lib/calibration/mapping';
 	import { slide } from 'svelte/transition';
 
 	interface Props {
@@ -33,7 +40,12 @@
 	const maxLed = $derived(Math.max(0, ledCount - 1));
 	const [dirFrom, dirTo] = $derived(EDGE_DIRECTION[segment.edge]);
 
-	const update = (patch: Partial<Segment>) => onChange({ ...segment, ...patch });
+	// Keep padding valid when the LED range shrinks under it.
+	const update = (patch: Partial<Segment>) => {
+		const next = { ...segment, ...patch };
+		onChange({ ...next, ...clampPadding(next) });
+	};
+	const padded = $derived(segment.padStart > 0 || segment.padEnd > 0);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -120,7 +132,8 @@
 				<span class="material-symbols-outlined text-[12px]! leading-none">tune</span>
 				<span>Part of the edge</span>
 				<span class="font-mono text-slate-600"
-					>{formatPercent(segment.edgeStart)}–{formatPercent(segment.edgeEnd)}</span
+					>{formatPercent(segment.edgeStart)}–{formatPercent(segment.edgeEnd)}{#if padded}
+						· pad {segment.padStart}/{segment.padEnd}{/if}</span
 				>
 			</span>
 			<span
@@ -163,6 +176,35 @@
 						step={0.05}
 						format={formatPercent}
 						onchange={(edgeEnd) => update({ edgeEnd })}
+					/>
+				</div>
+
+				<!-- Padding: LEDs behind the TV's frame, outside the picture. -->
+				<p class="mt-3 mb-1 text-[11px] font-medium text-slate-400">
+					Padding <span class="font-normal text-slate-500">(LEDs)</span>
+				</p>
+				<p class="mb-2 text-[10px] text-slate-500">
+					LEDs behind the frame before the screen starts, from the first LED. Padding LEDs show
+					amber on the strip; nudge until the amber stops at the screen's edge.
+				</p>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<Stepper
+						label="Start"
+						value={segment.padStart}
+						min={0}
+						max={maxPadding(segment, segment.padEnd)}
+						step={0.1}
+						format={(v) => v.toFixed(1)}
+						onchange={(padStart) => update({ padStart })}
+					/>
+					<Stepper
+						label="End"
+						value={segment.padEnd}
+						min={0}
+						max={maxPadding(segment, segment.padStart)}
+						step={0.1}
+						format={(v) => v.toFixed(1)}
+						onchange={(padEnd) => update({ padEnd })}
 					/>
 				</div>
 			</div>

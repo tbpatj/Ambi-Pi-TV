@@ -1,17 +1,22 @@
 {
   "captures": [
     {
-      "id": "tv",
-      "camera_index": 0,
+      "id": "green-is-not-a-creative-color-ca",
+      "camera_index": 1,
+      "camera_name": "Green is not a creative color Camera",
       "fps": 30,
+      "resolution": {
+        "width": 640,
+        "height": 480
+      },
       "processor": {
         "iterations": {
           "x": 60,
           "y": 40
         },
         "sample_size": {
-          "x": 40,
-          "y": 40
+          "x": 20,
+          "y": 27
         },
         "padding": {
           "x": 0,
@@ -21,7 +26,8 @@
           "threshold": 70,
           "decrease": 38.0,
           "power": 3.0
-        }
+        },
+        "aspect_ratio": null
       },
       "detection": {
         "no_signal_fingerprints": [],
@@ -46,9 +52,9 @@
       "pins": null,
       "led_count": 19,
       "brightness": 255,
-      "powered": true,
+      "powered": false,
       "icon": "tv",
-      "selected_source": "sync-tv",
+      "selected_source": "sync-green-is-not-a-creative-color-ca",
       "sources": [
         {
           "type": "solid",
@@ -59,49 +65,6 @@
             255
           ],
           "mappings": []
-        },
-        {
-          "type": "capture",
-          "id": "sync-tv",
-          "capture_id": "tv",
-          "mappings": [],
-          "edge_mappings": [
-            {
-              "edge": "bottom",
-              "edge_start": 0.0,
-              "edge_end": 0.5,
-              "led_start": 0,
-              "led_end": 2
-            },
-            {
-              "edge": "bottom",
-              "edge_start": 0.5,
-              "edge_end": 1.0,
-              "led_start": 3,
-              "led_end": 5
-            },
-            {
-              "edge": "right",
-              "edge_start": 0.0,
-              "edge_end": 1.0,
-              "led_start": 6,
-              "led_end": 8
-            },
-            {
-              "edge": "top",
-              "edge_start": 0.0,
-              "edge_end": 1.0,
-              "led_start": 9,
-              "led_end": 14
-            },
-            {
-              "edge": "left",
-              "edge_start": 0.0,
-              "edge_end": 1.0,
-              "led_start": 15,
-              "led_end": 18
-            }
-          ]
         },
         {
           "type": "animation",
@@ -160,6 +123,42 @@
           },
           "speed": 1.0,
           "mappings": []
+        },
+        {
+          "type": "capture",
+          "id": "sync-green-is-not-a-creative-color-ca",
+          "capture_id": "green-is-not-a-creative-color-ca",
+          "mappings": [],
+          "edge_mappings": [
+            {
+              "edge": "bottom",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 0,
+              "led_end": 5
+            },
+            {
+              "edge": "right",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 6,
+              "led_end": 8
+            },
+            {
+              "edge": "top",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 9,
+              "led_end": 14
+            },
+            {
+              "edge": "left",
+              "edge_start": 0.0,
+              "edge_end": 1.0,
+              "led_start": 15,
+              "led_end": 17
+            }
+          ]
         }
       ],
       "no_video": {
@@ -169,7 +168,7 @@
         },
         "auto_off_after_secs": 900
       },
-      "last_ambient_source": "anim-rainbow",
+      "last_ambient_source": "solid-white",
       "smoothing": 0.0,
       "gamma": 1.0
     }

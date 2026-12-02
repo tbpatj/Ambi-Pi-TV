@@ -6,6 +6,8 @@ pub struct BufferReader<'a> {
     buffer: &'a [u8],
     width: u32,
     height: u32,
+    /// Camera pixels per buffer pixel (the frame was decoded at 1/scale).
+    scale: u32,
 }
 
 impl<'a> BufferReader<'a> {
@@ -21,7 +23,19 @@ impl<'a> BufferReader<'a> {
             buffer,
             width,
             height,
+            scale: 1,
         }
+    }
+
+    /// Mark the buffer as decoded at `1/scale` of the camera's resolution, so
+    /// pixel sizes from the config (which are in camera pixels) get divided.
+    pub fn with_scale(mut self, scale: u32) -> Self {
+        self.scale = scale.max(1);
+        self
+    }
+
+    pub fn scale(&self) -> u32 {
+        self.scale
     }
 
     pub fn get_pixel(&self, x: u32, y: u32) -> Option<(u8, u8, u8)> {

@@ -2,6 +2,7 @@ import type {
 	AnimationAsset,
 	CameraView,
 	CaptureConfig,
+	CaptureFormat,
 	CapturePatch,
 	CaptureSamples,
 	CaptureView,
@@ -225,6 +226,24 @@ export function deleteCapture(id: string): Promise<void> {
 
 export function getCapture(id: string): Promise<CaptureView> {
 	return request<CaptureView>(`/api/captures/${encodeURIComponent(id)}`);
+}
+
+/** Formats the input's camera offers. Can take a moment for an idle input
+ * (the server opens the camera briefly to ask). */
+export function getCaptureFormats(id: string): Promise<CaptureFormat[]> {
+	return request<CaptureFormat[]>(`/api/captures/${encodeURIComponent(id)}/formats`);
+}
+
+/**
+ * Ask the server to run this input (open its camera and process frames) for
+ * the next 15 s, for a page showing its live picture. Idle inputs use no
+ * camera or CPU, so pages must call this, and renew it, to see live data.
+ * Prefer `watchCapture` from `$lib/capture/watch`, which renews it for you.
+ */
+export function requestCaptureWatch(id: string): Promise<CaptureView> {
+	return request<CaptureView>(`/api/captures/${encodeURIComponent(id)}/watch`, {
+		method: 'POST'
+	});
 }
 
 /** Replace a capture's no-signal detection settings (send the whole object). */
