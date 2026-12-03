@@ -6,6 +6,7 @@ import type {
 	AspectRatio,
 	CameraView,
 	CaptureConfig,
+	CaptureInput,
 	CaptureFormat,
 	CaptureResolution,
 	LEDDevice,
@@ -44,21 +45,36 @@ export const PRESET_RESOLUTIONS: CaptureResolution[] = [
 	{ width: 640, height: 360 }
 ];
 
-/** "Camera default", then every size the camera lists plus the presets (and
- * the saved size), largest first. */
+/** Sizes the computer can shrink its screen to for a USB link input. Small
+ * is plenty: each sample averages a box of pixels anyway. */
+export const LINK_RESOLUTIONS: CaptureResolution[] = [
+	{ width: 1280, height: 720 },
+	{ width: 960, height: 540 },
+	{ width: 640, height: 360 },
+	{ width: 480, height: 270 },
+	{ width: 320, height: 180 }
+];
+
+/** "Camera default" (or "Full screen" for a USB link), then every size the
+ * camera lists plus the presets (and the saved size), largest first. */
 export function resolutionOptions(
 	formats: CaptureFormat[],
-	saved: CaptureResolution | null | undefined
+	saved: CaptureResolution | null | undefined,
+	link = false
 ): ResolutionOption[] {
 	const sizes = new Map<string, CaptureResolution>();
 	const add = (r: CaptureResolution) =>
 		sizes.set(resolutionKey(r), { width: r.width, height: r.height });
-	formats.forEach(add);
-	PRESET_RESOLUTIONS.forEach(add);
+	if (link) {
+		LINK_RESOLUTIONS.forEach(add);
+	} else {
+		formats.forEach(add);
+		PRESET_RESOLUTIONS.forEach(add);
+	}
 	if (saved) add(saved);
 	const sorted = [...sizes.values()].sort((a, b) => b.width * b.height - a.width * a.height);
 	return [
-		{ value: 'auto', label: 'Camera default', resolution: null },
+		{ value: 'auto', label: link ? 'Full screen' : 'Camera default', resolution: null },
 		...sorted.map((r) => ({
 			value: resolutionKey(r),
 			label: `${r.width}×${r.height}`,
@@ -74,13 +90,35 @@ const slug = (text: string) =>
 		.replace(/^-+|-+$/g, '')
 		.slice(0, 32) || 'input';
 
-/** A new input for a detected camera, with an id no other input uses. */
-export function newCaptureConfig(camera: CameraView, takenIds: string[]): CaptureConfig {
-	const base = slug(camera.name);
+const uniqueId = (base: string, takenIds: string[]) => {
 	let id = base;
 	for (let n = 2; takenIds.includes(id); n++) id = `${base}-${n}`;
+	return id;
+};
+
+/** Whether this input takes samples from the desktop companion over USB. */
+export const isUsbLink = (capture: { input?: CaptureInput | null } | null | undefined) =>
+	capture?.input?.kind === 'usb_link';
+
+/** A new USB link input: the computer shrinks its screen to 640×360 on the
+ * GPU, so the box size is scaled down from the camera default (40 px of a
+ * 1920-wide frame) to cover the same share of the picture. */
+export function newUsbLinkConfig(takenIds: string[]): CaptureConfig {
 	return {
-		id,
+		id: uniqueId('computer', takenIds),
+		input: { kind: 'usb_link' },
+		camera_index: 0,
+		camera_name: null,
+		fps: 60,
+		resolution: { width: 640, height: 360 },
+		processor: { ...structuredClone(DEFAULT_PROCESSOR), sample_size: { x: 14, y: 14 } }
+	};
+}
+
+/** A new input for a detected camera, with an id no other input uses. */
+export function newCaptureConfig(camera: CameraView, takenIds: string[]): CaptureConfig {
+	return {
+		id: uniqueId(slug(camera.name), takenIds),
 		camera_index: camera.index,
 		camera_name: camera.name,
 		fps: 30,

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Spinner from '$lib/components/layout/loaders/Spinner.svelte';
 	import { STATUS_STYLES, captureStatus } from '$lib/calibration/status';
+	import { isUsbLink } from '$lib/capture/inputs';
 	import type { CaptureView } from '$lib/types/ledDevice';
 
 	interface Props {
@@ -70,7 +71,11 @@
 							: 'bg-slate-800 text-slate-500'}"
 					>
 						<span class="material-symbols-outlined text-[24px]!">
-							{status.tone === 'live' ? 'videocam' : 'videocam_off'}
+							{isUsbLink(capture)
+								? 'computer'
+								: status.tone === 'live'
+									? 'videocam'
+									: 'videocam_off'}
 						</span>
 					</div>
 					<div class="min-w-0 flex-1">
@@ -92,7 +97,8 @@
 						</div>
 						<p class="mt-0.5 truncate text-xs text-slate-400">
 							{#if status.detail && status.tone !== 'live'}{status.detail} ·{/if}
-							Camera {capture.camera_index} · {capture.fps} fps · {sampleCount(capture)} edge samples
+							{isUsbLink(capture) ? 'Computer over USB' : `Camera ${capture.camera_index}`} · {capture.fps}
+							fps · {sampleCount(capture)} edge samples
 						</p>
 					</div>
 					<span class="material-symbols-outlined text-slate-500">chevron_right</span>

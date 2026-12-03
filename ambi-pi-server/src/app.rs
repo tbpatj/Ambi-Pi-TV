@@ -1,6 +1,6 @@
 use crate::animation_assets::{self, AssetCache, AssetInfo};
 use crate::config::{
-    AppConfig, CaptureConfig, CapturePatch, CreateDeviceRequest, DeviceConfig, DeviceKind,
+    AppConfig, CaptureConfig, CaptureInput, CapturePatch, CreateDeviceRequest, DeviceConfig, DeviceKind,
     DevicePatch, LedProtocol, MAX_FINGERPRINTS, NoVideoConfig, RgbPins, SourceConfig,
     check_peripheral_conflicts,
 };
@@ -10,6 +10,7 @@ use crate::error::{AppError, AppResult};
 use ambi_core::{FrameProcessor, SampleLayout};
 use crate::platform;
 use crate::web_capture::signal::{SignalReason, SignalState, SignalStatus};
+use ambi_core::link::LinkDisplay;
 use crate::web_capture::{
     self as web_capture, CaptureCommand, CaptureFormat, CaptureResults, CaptureSlot, FrameSignal,
     LearnRequest, WebCapture,
@@ -141,6 +142,10 @@ pub struct CaptureView {
     pub signal: SignalView,
     /// What the camera is delivering while it's open (`null` otherwise).
     pub active_format: Option<CaptureFormat>,
+    /// USB link inputs: the computer's displays, as its companion last
+    /// reported them (empty until it connects, and for cameras).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub displays: Vec<LinkDisplay>,
 }
 
 /// A camera the OS reports; `capture_id` is the input using it, if any.
@@ -357,7 +362,8 @@ impl AppState {
     /// the new camera fails to open, the previous one is restarted.
     pub fn update_capture(&self, id: &str, patch: CapturePatch) -> AppResult<()> {
         let _ops = self.lock_capture_ops()?;
-        let respawn = patch.camera_index.is_some()
+        let respawn = patch.input.is_some()
+            || patch.camera_index.is_some()
             || patch.camera_name.is_some()
             || patch.fps.is_some()
             || patch.resolution.is_some()
@@ -614,6 +620,10 @@ impl AppState {
                 .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
             if let Some(slot) = inner.captures.get(id) {
                 return Ok(slot.results.formats());
+            }
+            // The companion reports its size once connected; nothing to probe.
+            if !capture.input.is_camera() {
+                return Ok(Vec::new());
             }
             (capture.camera_index, capture.camera_name.clone())
         };
@@ -888,7 +898,7 @@ impl Inner {
         self.config
             .captures
             .iter()
-            .filter(|capture| except != Some(capture.id.as_str()))
+            .filter(|capture| except != Some(capture.id.as_str()) && capture.input.is_camera())
             .map(|capture| capture.camera_index)
             .collect()
     }
@@ -916,14 +926,29 @@ impl Inner {
                 config.id
             )));
         }
-        if self
-            .used_camera_indexes(except)
-            .contains(&config.camera_index)
-        {
-            return Err(AppError::Conflict(format!(
-                "camera_index {} is already in use",
-                config.camera_index
-            )));
+        match &config.input {
+            CaptureInput::Camera => {
+                if self
+                    .used_camera_indexes(except)
+                    .contains(&config.camera_index)
+                {
+                    return Err(AppError::Conflict(format!(
+                        "camera_index {} is already in use",
+                        config.camera_index
+                    )));
+                }
+            }
+            CaptureInput::UsbLink { port, .. } => {
+                let taken = self.config.captures.iter().any(|capture| {
+                    except != Some(capture.id.as_str())
+                        && matches!(&capture.input, CaptureInput::UsbLink { port: p, .. } if p == port)
+                });
+                if taken {
+                    return Err(AppError::Conflict(format!(
+                        "USB link port {port} is already used by another input"
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -972,6 +997,9 @@ impl Inner {
             .cloned()
             .ok_or_else(|| AppError::NotFound(format!("capture '{id}' not found")))?;
         let mut next = current.clone();
+        if let Some(input) = &patch.input {
+            next.input = input.clone();
+        }
         if let Some(camera_index) = patch.camera_index {
             next.camera_index = camera_index;
             next.camera_name = patch.camera_name.clone();
@@ -1254,6 +1282,9 @@ impl Inner {
                 .map(|slot| SignalView::from_status(slot.results.signal_at(now), now))
                 .unwrap_or_else(SignalView::not_running),
             active_format: slot.and_then(|slot| slot.results.active_format()),
+            displays: slot
+                .map(|slot| slot.results.link_displays())
+                .unwrap_or_default(),
         }
     }
 
@@ -1388,6 +1419,19 @@ fn start_capture(
     keep_retrying: bool,
     frames: &FrameSignal,
 ) -> AppResult<CaptureSlot> {
+    if let CaptureInput::UsbLink { port, display } = &config.input {
+        let settings = web_capture::link::LinkSettings {
+            id: config.id.clone(),
+            port: port.clone(),
+            display: display.clone(),
+            fps: config.fps,
+            resolution: config.resolution,
+            processor: config.processor.clone(),
+            detection: config.detection.clone(),
+        };
+        return web_capture::link::start(settings, keep_retrying, frames.clone())
+            .map_err(AppError::Capture);
+    }
     let processor = FrameProcessor::from_config(&config.processor);
     WebCapture::start(
         &config.id,

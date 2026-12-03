@@ -205,9 +205,26 @@ export interface CaptureFormat {
 	format: string;
 }
 
+/** Where an input's frames come from. Missing = a camera (older servers). */
+export type CaptureInput =
+	| { kind: 'camera' }
+	/** The desktop companion (ambi-desk) over USB; the Pi is a USB serial gadget.
+	 * `display` is a {@link LinkDisplay} id; missing = the computer's main display. */
+	| { kind: 'usb_link'; port?: string; display?: string | null };
+
+/** A display the computer offers over the USB link. */
+export interface LinkDisplay {
+	id: string;
+	name: string;
+	width: number;
+	height: number;
+	primary: boolean;
+}
+
 /** What `POST /api/captures` takes. */
 export interface CaptureConfig {
 	id: string;
+	input?: CaptureInput;
 	camera_index: number;
 	/** The camera's OS name; the server opens the camera by this name. */
 	camera_name?: string | null;
@@ -221,6 +238,7 @@ export interface CaptureConfig {
 }
 
 export interface CapturePatch {
+	input?: CaptureInput;
 	/** Without `camera_name`, the saved name is cleared. */
 	camera_index?: number;
 	camera_name?: string;
@@ -245,6 +263,7 @@ export interface CameraView {
 /** A configured video input (camera / capture card) and whether it's running. */
 export interface CaptureView {
 	id: string;
+	input?: CaptureInput;
 	camera_index: number;
 	/** `null` on inputs saved before cameras were remembered by name. */
 	camera_name?: string | null;
@@ -254,6 +273,8 @@ export interface CaptureView {
 	processor: ProcessorConfig;
 	/** What the camera is delivering while open; missing on older servers. */
 	active_format?: CaptureFormat | null;
+	/** USB link inputs: the computer's displays, once its companion has connected. */
+	displays?: LinkDisplay[];
 	/** Whether the input is running. Inputs are idle until a device syncs from them or a page watches them. */
 	running?: boolean;
 	/** Whether the camera is open and delivering frames. */

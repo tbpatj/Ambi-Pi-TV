@@ -3,12 +3,12 @@
 	import LedDeviceCard from '$lib/components/cards/LedDeviceCard.svelte';
 	import { createCapture, listCameras, listCaptures } from '$lib/api';
 	import { STATUS_STYLES, captureStatus } from '$lib/calibration/status';
-	import { captureUsers, newCaptureConfig } from '$lib/capture/inputs';
+	import { captureUsers, isUsbLink, newCaptureConfig, newUsbLinkConfig } from '$lib/capture/inputs';
 	import Button from '$lib/components/input/Button.svelte';
 	import SettingRow from '$lib/components/layout/SettingRow.svelte';
 	import NoDeviceFoundSection from '$lib/components/pages/add-device/dashboard/NoDeviceFoundSection.svelte';
 	import { deviceStore } from '$lib/stores/deviceStore';
-	import type { CameraView, CaptureView } from '$lib/types/ledDevice';
+	import type { CameraView, CaptureConfig, CaptureView } from '$lib/types/ledDevice';
 	import { onMount } from 'svelte';
 
 	let deviceIds = $derived(Object.keys($deviceStore.ledDevices));
@@ -16,7 +16,8 @@
 
 	// ── Inputs ────────────────────────────────────────────────────────────────
 	// Configured inputs come from the config; cameras the server can see but no
-	// input uses yet are listed after them with a + to set one up.
+	// input uses yet are listed after them with a + to set one up, and so is
+	// the computer over USB until it has an input.
 	let captures = $state<CaptureView[]>([]);
 	let cameras = $state<CameraView[]>([]);
 	let inputsLoaded = $state(false);
@@ -40,32 +41,32 @@
 
 	// The server matches cameras to inputs by name (numbers can shift).
 	const cameraName = (capture: CaptureView) =>
+		(isUsbLink(capture) ? 'Computer over USB' : null) ??
 		capture.camera_name ??
 		cameras.find((c) => c.capture_id === capture.id)?.name ??
 		`Camera ${capture.camera_index}`;
 	const newCameras = $derived(cameras.filter((camera) => !camera.capture_id));
+	const hasUsbLink = $derived(captures.some(isUsbLink));
 
-	let adding = $state<number | null>(null);
-	let addError = $state<{ index: number; message: string } | null>(null);
+	/** Which "set up" row is busy or failed: `camera-<index>` or `usb`. */
+	let adding = $state<string | null>(null);
+	let addError = $state<{ key: string; message: string } | null>(null);
 
-	const addInput = async (camera: CameraView) => {
-		adding = camera.index;
+	const addInput = async (key: string, config: CaptureConfig) => {
+		adding = key;
 		addError = null;
-		const config = newCaptureConfig(
-			camera,
-			captures.map((c) => c.id)
-		);
 		try {
 			await createCapture(config);
 			goto(`/input/${encodeURIComponent(config.id)}`);
 		} catch (error) {
 			addError = {
-				index: camera.index,
+				key,
 				message: error instanceof Error ? error.message : 'Could not add the input'
 			};
 			adding = null;
 		}
 	};
+	const takenIds = () => captures.map((c) => c.id);
 
 	onMount(() => {
 		void deviceStore.refresh().catch((error) => console.error(error));
@@ -84,6 +85,43 @@
 		}
 	};
 </script>
+
+{#snippet setupRow(
+	key: string,
+	icon: string,
+	label: string,
+	detail: string,
+	divider: boolean,
+	makeConfig: () => CaptureConfig
+)}
+	<div class="flex items-center gap-3 px-4 py-3 {divider ? 'border-t border-white/5' : ''}">
+		<span
+			class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-400"
+		>
+			<span class="material-symbols-outlined text-[20px]!">{icon}</span>
+		</span>
+		<span class="min-w-0 flex-1">
+			<span class="block truncate text-sm font-semibold text-slate-300">{label}</span>
+			{#if addError?.key === key}
+				<span class="block text-xs text-red-400">{addError.message}</span>
+			{:else}
+				<span class="block truncate text-xs text-slate-500">{detail}</span>
+			{/if}
+		</span>
+		<button
+			type="button"
+			onclick={() => addInput(key, makeConfig())}
+			disabled={adding !== null}
+			class="bg-primary/15 hover:bg-primary/25 flex size-9 shrink-0 items-center justify-center rounded-lg text-blue-300 transition-colors disabled:opacity-50"
+			aria-label="Set up {label} as an input"
+			title="Set up as an input"
+		>
+			<span class="material-symbols-outlined text-[20px]! {adding === key ? 'animate-spin' : ''}"
+				>{adding === key ? 'progress_activity' : 'add'}</span
+			>
+		</button>
+	</div>
+{/snippet}
 
 <div class="bg-background-dark relative mx-auto flex min-h-screen w-full max-w-md flex-col">
 	<header
@@ -135,17 +173,17 @@
 				<div class="h-16 animate-pulse rounded-2xl bg-slate-900/60"></div>
 			{:else if inputsError}
 				<p class="rounded-2xl bg-slate-900/80 px-4 py-3.5 text-sm text-red-400">{inputsError}</p>
-			{:else if captures.length === 0 && newCameras.length === 0}
-				<p class="rounded-2xl bg-slate-900/80 px-4 py-3.5 text-sm text-slate-400">
-					No cameras or capture cards found.
-				</p>
 			{:else}
 				<div class="overflow-hidden rounded-2xl bg-slate-900/80">
 					{#each captures as capture, i (capture.id)}
 						{@const status = captureStatus(capture)}
 						{@const users = new Set(captureUsers(devices, capture.id).map((u) => u.device.id)).size}
 						<SettingRow
-							icon={status.tone === 'off' ? 'videocam_off' : 'videocam'}
+							icon={isUsbLink(capture)
+								? 'computer'
+								: status.tone === 'off'
+									? 'videocam_off'
+									: 'videocam'}
 							label={capture.id}
 							detail="{cameraName(capture)} · {users
 								? `${users} device${users === 1 ? '' : 's'}`
@@ -164,44 +202,25 @@
 						</SettingRow>
 					{/each}
 					{#each newCameras as camera, i (camera.index)}
-						<div
-							class="flex items-center gap-3 px-4 py-3 {captures.length > 0 || i > 0
-								? 'border-t border-white/5'
-								: ''}"
-						>
-							<span
-								class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-400"
-							>
-								<span class="material-symbols-outlined text-[20px]!">videocam</span>
-							</span>
-							<span class="min-w-0 flex-1">
-								<span class="block truncate text-sm font-semibold text-slate-300"
-									>{camera.name}</span
-								>
-								{#if addError?.index === camera.index}
-									<span class="block text-xs text-red-400">{addError.message}</span>
-								{:else}
-									<span class="block truncate text-xs text-slate-500">
-										Camera {camera.index} · Not set up
-									</span>
-								{/if}
-							</span>
-							<button
-								type="button"
-								onclick={() => addInput(camera)}
-								disabled={adding !== null}
-								class="bg-primary/15 hover:bg-primary/25 flex size-9 shrink-0 items-center justify-center rounded-lg text-blue-300 transition-colors disabled:opacity-50"
-								aria-label="Set up {camera.name} as an input"
-								title="Set up as an input"
-							>
-								<span
-									class="material-symbols-outlined text-[20px]! {adding === camera.index
-										? 'animate-spin'
-										: ''}">{adding === camera.index ? 'progress_activity' : 'add'}</span
-								>
-							</button>
-						</div>
+						{@render setupRow(
+							`camera-${camera.index}`,
+							'videocam',
+							camera.name,
+							`Camera ${camera.index} · Not set up`,
+							captures.length > 0 || i > 0,
+							() => newCaptureConfig(camera, takenIds())
+						)}
 					{/each}
+					{#if !hasUsbLink}
+						{@render setupRow(
+							'usb',
+							'computer',
+							'Computer (USB)',
+							'Screen colours from ambi-desk · Not set up',
+							captures.length > 0 || newCameras.length > 0,
+							() => newUsbLinkConfig(takenIds())
+						)}
+					{/if}
 				</div>
 			{/if}
 		</section>

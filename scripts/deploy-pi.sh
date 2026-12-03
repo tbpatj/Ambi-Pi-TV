@@ -16,5 +16,5 @@ bin="$root/target/$target/release/ambi-pi-backend"
 
 remote_dir="ambi-pi-install"
 ssh "$host" "mkdir -p $remote_dir"
-scp "$bin" "$root/scripts/install-pi.sh" "$host:$remote_dir/"
+scp "$bin" "$root/scripts/install-pi.sh" "$root/scripts/setup-usb-gadget.sh" "$host:$remote_dir/"
 ssh -t "$host" "cd $remote_dir && sudo bash ./install-pi.sh ./ambi-pi-backend"

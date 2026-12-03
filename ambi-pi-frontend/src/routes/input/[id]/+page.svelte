@@ -20,6 +20,7 @@
 		aspectKey,
 		aspectOptions,
 		captureUsers,
+		isUsbLink,
 		resolutionKey,
 		resolutionOptions
 	} from '$lib/capture/inputs';
@@ -147,7 +148,38 @@
 			: FPS_OPTIONS
 	);
 
-	const resolutionChoices = $derived(resolutionOptions(formats ?? [], view?.resolution));
+	// ── USB link (computer) inputs ────────────────────────────────────────────
+	const link = $derived(isUsbLink(view));
+	const linkInput = $derived(view?.input?.kind === 'usb_link' ? view.input : null);
+	const displayValue = $derived(linkInput?.display ?? 'main');
+	const displayOptions = $derived.by(() => {
+		const displays = view?.displays ?? [];
+		const options = [
+			{ value: 'main', label: 'Main display' },
+			...displays.map((d) => ({
+				value: d.id,
+				label: `${d.name}${d.primary ? ' (main)' : ''}`
+			}))
+		];
+		if (displayValue !== 'main' && !displays.some((d) => d.id === displayValue)) {
+			options.push({ value: displayValue, label: `Display ${displayValue} (not connected)` });
+		}
+		return options;
+	});
+	const displayDetail = $derived.by(() => {
+		if (savingKey === 'display') return 'Switching display…';
+		const active = view?.active_format;
+		if (active) return active.format.replace(/^Screen: /, 'Now ');
+		return view?.displays?.length ? undefined : 'Run ambi-desk on the computer to list them';
+	});
+	const chooseDisplay = (value: string) => {
+		if (!linkInput) return;
+		void save('display', {
+			input: { ...linkInput, display: value === 'main' ? null : value }
+		});
+	};
+
+	const resolutionChoices = $derived(resolutionOptions(formats ?? [], view?.resolution, link));
 	/** Set when the camera refused the chosen size and opened at its default. */
 	const resolutionFallback = $derived.by(() => {
 		const active = view?.active_format;
@@ -157,6 +189,8 @@
 		return `Not supported; using ${active.width}×${active.height}`;
 	});
 	const resolutionDetail = $derived.by(() => {
+		if (link)
+			return savingKey === 'resolution' ? 'Restarting capture…' : 'Scaled on the computer’s GPU';
 		if (savingKey === 'resolution') return 'Reopening the camera…';
 		if (formats === null) return 'Checking the camera…';
 		const active = view?.active_format;
@@ -361,30 +395,55 @@
 			</div>
 
 			<section>
-				{@render sectionLabel('Camera')}
+				{@render sectionLabel(link ? 'Computer' : 'Camera')}
 				<div class="overflow-hidden rounded-2xl bg-slate-900/80">
-					<SettingRow
-						icon="videocam"
-						label="Camera"
-						detail={cameraDetail}
-						for="input-camera"
-						error={errors.camera}
-					>
-						<div class="relative w-40">
-							<select
-								id="input-camera"
-								value={cameraValue}
-								onchange={(e) => chooseCamera((e.currentTarget as HTMLSelectElement).value)}
-								disabled={savingKey === 'camera'}
-								class={select}
-							>
-								{#each cameraOptions as option (option.value)}
-									<option value={option.value}>{option.label}</option>
-								{/each}
-							</select>
-							{@render chevronDown()}
-						</div>
-					</SettingRow>
+					{#if link}
+						<SettingRow
+							icon="desktop_windows"
+							label="Display"
+							detail={displayDetail}
+							for="input-display"
+							error={errors.display}
+						>
+							<div class="relative w-40">
+								<select
+									id="input-display"
+									value={displayValue}
+									onchange={(e) => chooseDisplay((e.currentTarget as HTMLSelectElement).value)}
+									disabled={savingKey === 'display'}
+									class={select}
+								>
+									{#each displayOptions as option (option.value)}
+										<option value={option.value}>{option.label}</option>
+									{/each}
+								</select>
+								{@render chevronDown()}
+							</div>
+						</SettingRow>
+					{:else}
+						<SettingRow
+							icon="videocam"
+							label="Camera"
+							detail={cameraDetail}
+							for="input-camera"
+							error={errors.camera}
+						>
+							<div class="relative w-40">
+								<select
+									id="input-camera"
+									value={cameraValue}
+									onchange={(e) => chooseCamera((e.currentTarget as HTMLSelectElement).value)}
+									disabled={savingKey === 'camera'}
+									class={select}
+								>
+									{#each cameraOptions as option (option.value)}
+										<option value={option.value}>{option.label}</option>
+									{/each}
+								</select>
+								{@render chevronDown()}
+							</div>
+						</SettingRow>
+					{/if}
 					<SettingRow icon="speed" label="Frame rate" for="input-fps" error={errors.fps} divider>
 						<div class="relative w-28">
 							<select
@@ -404,7 +463,7 @@
 					</SettingRow>
 					<SettingRow
 						icon="photo_size_select_large"
-						label="Resolution"
+						label={link ? 'Capture size' : 'Resolution'}
 						detail={resolutionDetail}
 						for="input-resolution"
 						error={errors.resolution || resolutionFallback || formatsError}
@@ -425,29 +484,31 @@
 							{@render chevronDown()}
 						</div>
 					</SettingRow>
-					<SettingRow
-						icon="video_settings"
-						label="Format"
-						detail={formatDetail}
-						for="input-format"
-						error={errors.format || formatFallback}
-						divider
-					>
-						<div class="relative w-32">
-							<select
-								id="input-format"
-								value={view.format ?? 'auto'}
-								onchange={(e) => chooseFormat((e.currentTarget as HTMLSelectElement).value)}
-								disabled={savingKey === 'format'}
-								class={select}
-							>
-								{#each FORMAT_CHOICES as option (option.value)}
-									<option value={option.value}>{option.label}</option>
-								{/each}
-							</select>
-							{@render chevronDown()}
-						</div>
-					</SettingRow>
+					{#if !link}
+						<SettingRow
+							icon="video_settings"
+							label="Format"
+							detail={formatDetail}
+							for="input-format"
+							error={errors.format || formatFallback}
+							divider
+						>
+							<div class="relative w-32">
+								<select
+									id="input-format"
+									value={view.format ?? 'auto'}
+									onchange={(e) => chooseFormat((e.currentTarget as HTMLSelectElement).value)}
+									disabled={savingKey === 'format'}
+									class={select}
+								>
+									{#each FORMAT_CHOICES as option (option.value)}
+										<option value={option.value}>{option.label}</option>
+									{/each}
+								</select>
+								{@render chevronDown()}
+							</div>
+						</SettingRow>
+					{/if}
 				</div>
 			</section>
 

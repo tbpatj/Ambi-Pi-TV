@@ -51,6 +51,25 @@ impl AspectRatio {
     }
 }
 
+/// A frame size in pixels: what a camera delivers, or the size the desktop
+/// companion asks the GPU to shrink the screen to. `sample_size` and
+/// `padding` are in pixels of this size.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct CaptureResolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl CaptureResolution {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if (1..=7680).contains(&self.width) && (1..=4320).contains(&self.height) {
+            Ok(())
+        } else {
+            Err("resolution: width must be 1-7680 and height 1-4320")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProcessorConfig {
     pub iterations: Xy<i32>,

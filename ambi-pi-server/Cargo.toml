@@ -4,19 +4,26 @@ version = "0.1.4"
 edition = "2024"
 
 [features]
-default = []
+default = ["camera"]
+# USB cameras and capture cards. Off for the Pi Zero build, which only takes
+# samples from the desktop companion over USB (and whose ARMv6 CPU can't run
+# mozjpeg's NEON code).
+camera = ["dep:nokhwa", "dep:mozjpeg"]
 rpi = ["dep:rs_ws281x", "dep:rppal", "dep:bindgen"]
 
 [dependencies]
 ambi-core.workspace = true
-nokhwa = { version = "0.10.10", features = ["input-native"] }
-# Same version nokhwa uses; we decode MJPEG ourselves so we can decode at reduced scale.
-mozjpeg = "0.10"
+# No "decoding": that only adds nokhwa's own MJPEG decoder; we decode MJPEG
+# ourselves (below) so we can decode at reduced scale.
+nokhwa = { version = "0.10.10", default-features = false, features = ["input-native"], optional = true }
+# Same version nokhwa uses.
+mozjpeg = { version = "0.10", optional = true }
 image.workspace = true
 ndarray = "0.15"
 rayon.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+serialport.workspace = true
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal"] }
 tower-http = { version = "0.6", features = ["cors"] }

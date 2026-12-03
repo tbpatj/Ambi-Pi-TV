@@ -2,7 +2,7 @@ use crate::device::peripheral::{ADDRESSABLE_PINS, Ws281xPeripheral};
 use crate::error::{AppError, AppResult};
 // Processor settings live in ambi-core (shared with the desktop companion);
 // re-exported so the rest of the server keeps using `crate::config::*`.
-pub use ambi_core::config::{AspectRatio, DeadzoneConfig, ProcessorConfig, Xy};
+pub use ambi_core::config::{AspectRatio, CaptureResolution, DeadzoneConfig, ProcessorConfig, Xy};
 pub use ambi_core::EdgeType;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -38,22 +38,37 @@ fn sync_parent_dir(path: &Path) {
     let _ = path;
 }
 
-/// A camera resolution in pixels.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub struct CaptureResolution {
-    pub width: u32,
-    pub height: u32,
+/// Where a capture's frames come from.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaptureInput {
+    /// A USB camera or capture card, found by `camera_name` / `camera_index`.
+    #[default]
+    Camera,
+    /// The desktop companion (ambi-desk) over a USB cable. The Pi runs as a
+    /// USB serial gadget; the computer captures its screen, shrinks it to
+    /// `resolution` on the GPU, samples it with `processor` and sends the
+    /// samples back. `camera_index`, `camera_name` and `format` are ignored.
+    UsbLink {
+        /// The gadget's serial device on the Pi.
+        #[serde(default = "default_link_port")]
+        port: String,
+        /// Which of the computer's displays to capture (an id from the
+        /// companion's display list). `None` = its main display.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
+    },
 }
 
-impl CaptureResolution {
-    pub fn validate(&self) -> AppResult<()> {
-        if (1..=7680).contains(&self.width) && (1..=4320).contains(&self.height) {
-            Ok(())
-        } else {
-            Err(AppError::Invalid(
-                "resolution: width must be 1-7680 and height 1-4320".into(),
-            ))
-        }
+pub const DEFAULT_LINK_PORT: &str = "/dev/ttyGS0";
+
+fn default_link_port() -> String {
+    DEFAULT_LINK_PORT.into()
+}
+
+impl CaptureInput {
+    pub fn is_camera(&self) -> bool {
+        matches!(self, Self::Camera)
     }
 }
 
@@ -147,6 +162,9 @@ impl Default for SignalDetection {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CaptureConfig {
     pub id: String,
+    /// Where frames come from. Missing (older configs) = a camera.
+    #[serde(default)]
+    pub input: CaptureInput,
     /// Camera number when the input was set up. With `camera_name`, only a
     /// tie-breaker: the camera is found by name each time it's opened.
     pub camera_index: u32,
@@ -171,7 +189,9 @@ pub struct CaptureConfig {
 impl CaptureConfig {
     pub fn validate(&self) -> AppResult<()> {
         if let Some(resolution) = &self.resolution {
-            resolution.validate()?;
+            resolution
+                .validate()
+                .map_err(|e| AppError::Invalid(e.into()))?;
         }
         if let Some(aspect) = &self.processor.aspect_ratio {
             aspect
@@ -201,6 +221,8 @@ impl CaptureConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CapturePatch {
+    /// Switching between a camera and the USB link restarts the input.
+    pub input: Option<CaptureInput>,
     /// Changing the camera number without `camera_name` clears the saved name.
     pub camera_index: Option<u32>,
     pub camera_name: Option<String>,
@@ -767,6 +789,7 @@ impl AppConfig {
         Self {
             captures: vec![CaptureConfig {
                 id: "tv".into(),
+                input: CaptureInput::Camera,
                 camera_index: 0,
                 camera_name: None,
                 fps: 30,
@@ -1408,6 +1431,7 @@ mod tests {
 
         let mut capture = CaptureConfig {
             id: "tv".into(),
+            input: CaptureInput::Camera,
             camera_index: 0,
             camera_name: None,
             fps: 30,

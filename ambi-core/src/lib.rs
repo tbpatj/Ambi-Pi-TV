@@ -7,9 +7,10 @@
 
 pub mod config;
 pub mod frame_processing;
+pub mod link;
 pub mod utils;
 
-pub use config::{AspectRatio, DeadzoneConfig, ProcessorConfig, Xy};
+pub use config::{AspectRatio, CaptureResolution, DeadzoneConfig, ProcessorConfig, Xy};
 pub use frame_processing::edge_type::EdgeType;
 pub use frame_processing::{FrameProcessor, SampleLayout};
 pub use utils::buffer_reader::BufferReader;

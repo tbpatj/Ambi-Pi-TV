@@ -5,11 +5,11 @@
 # Run it from the repository root: cross finds this file and the Dockerfiles
 # from the workspace root, but resolves `context` from the current directory.
 #
-# Both Pi targets build in our own Debian Bookworm images (ambi-pi-server/docker/), so the
-# binary needs at most glibc 2.36 and runs on Raspberry Pi OS Bookworm. The
-# stock cross images are Ubuntu 24.04 and produce binaries that need 2.39.
-# They also carry clang/libclang (bindgen for rs_ws281x, v4l2-sys-mit) and
-# cmake (mozjpeg-sys).
+# The 64-bit and ARMv7 targets build in our own Debian Bookworm images
+# (ambi-pi-server/docker/), so the binary needs at most glibc 2.36 and runs on
+# Raspberry Pi OS Bookworm. The stock cross images for those targets are
+# Ubuntu 24.04 and produce binaries that need 2.39. Our images also carry
+# clang/libclang (bindgen for rs_ws281x, v4l2-sys-mit) and cmake (mozjpeg-sys).
 
 [target.aarch64-unknown-linux-gnu.dockerfile]
 file = "ambi-pi-server/docker/Dockerfile.aarch64-unknown-linux-gnu"
@@ -18,6 +18,16 @@ context = "ambi-pi-server/docker"
 [target.armv7-unknown-linux-gnueabihf.dockerfile]
 file = "ambi-pi-server/docker/Dockerfile.armv7-unknown-linux-gnueabihf"
 context = "ambi-pi-server/docker"
+
+# Original Pi Zero / Zero W and Pi 1: ARMv6, which the ARMv7 build can't run
+# on. Built without the "camera" feature (scripts/build-pi.sh). Debian's armhf toolchain and libraries are ARMv7, so this uses cross's
+# stock image instead: a crosstool-ng ARMv6 toolchain with glibc 2.17 (runs on
+# Bookworm) and cmake. We add clang/libclang for bindgen and git for
+# rs_ws281x's build script.
+[target.arm-unknown-linux-gnueabihf]
+pre-build = [
+    "apt-get update && apt-get install -y --no-install-recommends clang libclang-dev git && rm -rf /var/lib/apt/lists/*",
+]
 
 [build.env]
 passthrough = ["BINDGEN_EXTRA_CLANG_ARGS", "AMBI_PI_UPDATE_REPO"]
