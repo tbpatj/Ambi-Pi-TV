@@ -44,3 +44,47 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
+
+  # Pi binaries for every push to main, downloadable from the run's
+  # Artifacts for testing on a device. Not signed or published: releases
+  # (and the device's Updates page) still come from a version tag.
+  pi-build:
+    name: Pi build ${{ matrix.target }}
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        target:
+          - aarch64-unknown-linux-gnu # 64-bit Raspberry Pi OS
+          - armv7-unknown-linux-gnueabihf # 32-bit Raspberry Pi OS
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ambi-pi-frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ambi-pi-frontend/pnpm-lock.yaml
+      - name: Build frontend
+        working-directory: ambi-pi-frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          cp -R build ../ambi-pi-server/web
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cross
+        # Same pinned revision as release.yml.
+        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
+      - name: Build server
+        working-directory: ambi-pi-server
+        env:
+          AMBI_PI_UPDATE_REPO: ${{ github.repository }}
+        run: cross build --release --locked --features rpi --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ambi-pi-backend-${{ matrix.target }}-${{ github.sha }}
+          path: ambi-pi-server/target/${{ matrix.target }}/release/ambi-pi-backend
+          if-no-files-found: error
+          retention-days: 14
