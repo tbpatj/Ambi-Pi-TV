@@ -51,6 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut marked_healthy = false;
     let frame_time = Duration::from_millis(16);
+    // Frames published by the captures, as last seen by this loop.
+    let mut frames_seen = 0;
     let reason = loop {
         if let Some(reason) = shutdown::requested() {
             break reason;
@@ -61,10 +63,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             update::mark_healthy();
             marked_healthy = true;
         }
-        let elapsed = start.elapsed();
-        if elapsed < frame_time {
-            std::thread::sleep(frame_time - elapsed);
-        }
+        // Sleep until the next timer tick (animations, fades), but wake as
+        // soon as a capture has a new frame so the LEDs show it right away.
+        state.wait_for_frame(&mut frames_seen, start + frame_time);
     };
 
     state.shutdown();

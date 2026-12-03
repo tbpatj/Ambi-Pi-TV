@@ -11,8 +11,8 @@ use crate::frame_processing::{FrameProcessor, SampleLayout};
 use crate::platform;
 use crate::web_capture::signal::{SignalReason, SignalState, SignalStatus};
 use crate::web_capture::{
-    self as web_capture, CaptureCommand, CaptureFormat, CaptureResults, CaptureSlot, LearnRequest,
-    WebCapture,
+    self as web_capture, CaptureCommand, CaptureFormat, CaptureResults, CaptureSlot, FrameSignal,
+    LearnRequest, WebCapture,
 };
 use image::Rgb;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ pub struct AppState {
     capture_ops: Mutex<()>,
     saver: Mutex<SaverState>,
     asset_ops: Mutex<()>,
+    /// Captures ring this when they publish a frame; see [`Self::wait_for_frame`].
+    frames: FrameSignal,
 }
 
 #[derive(Default)]
@@ -249,6 +251,7 @@ impl AppState {
             capture_ops: Mutex::new(()),
             saver: Mutex::new(SaverState::default()),
             asset_ops: Mutex::new(()),
+            frames: FrameSignal::default(),
         })
     }
 
@@ -292,6 +295,13 @@ impl AppState {
     pub fn tick_at(&self, now: Instant) -> AppResult<()> {
         self.lock()?.tick(now);
         Ok(())
+    }
+
+    /// Block until any capture publishes a frame newer than `*seen` (true)
+    /// or `deadline` passes (false). The LED loop uses this to show a new
+    /// frame right away instead of at its next timer tick.
+    pub fn wait_for_frame(&self, seen: &mut u64, deadline: Instant) -> bool {
+        self.frames.wait_until(seen, deadline)
     }
 
     pub fn snapshot(&self) -> AppResult<AppSnapshot> {
@@ -398,7 +408,7 @@ impl AppState {
         // Release the old camera before opening (possibly the same) device again.
         drop(old_slot);
 
-        match start_capture(&next, false) {
+        match start_capture(&next, false, &self.frames) {
             Ok(slot) => {
                 let new_size = slot
                     .results
@@ -417,7 +427,7 @@ impl AppState {
                 })
             }
             Err(err) => {
-                match start_capture(&current, true) {
+                match start_capture(&current, true, &self.frames) {
                     Ok(slot) => {
                         self.lock()?.captures.insert(id.to_string(), slot);
                     }
@@ -471,7 +481,7 @@ impl AppState {
             println!("capture '{}': needed, starting", config.id);
             // A missing camera keeps retrying in the background (e.g. the
             // capture card is plugged in later) for as long as it's needed.
-            match start_capture(&config, true) {
+            match start_capture(&config, true, &self.frames) {
                 Ok(slot) => {
                     self.lock()?.captures.insert(config.id.clone(), slot);
                 }
@@ -1369,7 +1379,11 @@ fn idle_captures<'a>(
         .collect()
 }
 
-fn start_capture(config: &CaptureConfig, keep_retrying: bool) -> AppResult<CaptureSlot> {
+fn start_capture(
+    config: &CaptureConfig,
+    keep_retrying: bool,
+    frames: &FrameSignal,
+) -> AppResult<CaptureSlot> {
     let processor = FrameProcessor::from_config(&config.processor);
     WebCapture::start(
         &config.id,
@@ -1380,6 +1394,7 @@ fn start_capture(config: &CaptureConfig, keep_retrying: bool) -> AppResult<Captu
         processor,
         config.detection.clone(),
         keep_retrying,
+        frames.clone(),
     )
     .map_err(|err| AppError::Capture(err.to_string()))
 }

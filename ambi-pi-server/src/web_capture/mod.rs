@@ -10,9 +10,9 @@ use nokhwa::{Camera, FormatDecoder, NokhwaError};
 use serde::Serialize;
 use signal::{SignalDetector, SignalReason, SignalState, SignalStatus};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// While in NoSignal, decode and check a frame only this often.
 const NO_SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(1000);
@@ -24,8 +24,68 @@ const MAX_CONSECUTIVE_FRAME_ERRORS: u32 = 3;
 /// that is still at least this wide. Edge boxes only average colours, so
 /// the detail lost doesn't matter, and decoding gets several times cheaper.
 const MJPEG_TARGET_WIDTH: u32 = 480;
+/// A grab that returns faster than this didn't wait for the camera: the
+/// frame was already sitting in the driver's queue.
+const QUEUED_GRAB_MAX: Duration = Duration::from_millis(2);
+/// At most this many queued frames are skipped per grab (the V4L2 queue
+/// nokhwa sets up holds 4).
+const MAX_STALE_SKIPS: u32 = 4;
 /// Frames are "stale" after this long without one (or 3 frame intervals at low fps).
 const MIN_STALE_AFTER: Duration = Duration::from_millis(1000);
+
+/// Wakes the LED loop as soon as any capture publishes a frame, so a new
+/// frame doesn't wait for the next timer tick.
+#[derive(Clone, Default)]
+pub struct FrameSignal(Arc<(Mutex<u64>, Condvar)>);
+
+impl FrameSignal {
+    pub fn notify(&self) {
+        let (count, wake) = &*self.0;
+        if let Ok(mut count) = count.lock() {
+            *count = count.wrapping_add(1);
+        }
+        wake.notify_all();
+    }
+
+    /// Wait until a frame newer than `*seen` is published (returns true and
+    /// updates `seen`) or `deadline` passes (returns false).
+    pub fn wait_until(&self, seen: &mut u64, deadline: Instant) -> bool {
+        let (count, wake) = &*self.0;
+        let Ok(mut current) = count.lock() else {
+            return false;
+        };
+        loop {
+            if *current != *seen {
+                *seen = *current;
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            current = match wake.wait_timeout(current, deadline - now) {
+                Ok((guard, _)) => guard,
+                Err(_) => return false,
+            };
+        }
+    }
+}
+
+/// How long ago the camera captured `frame`, from the backend's timestamp
+/// (V4L2 and AVFoundation both provide one). `None` if there isn't one.
+fn frame_age(frame: &nokhwa::Buffer) -> Option<Duration> {
+    let captured = frame.capture_timestamp()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    Some(now.saturating_sub(captured))
+}
+
+/// Whether a grabbed frame was stale in the queue rather than fresh from the
+/// camera: the grab didn't wait, and the frame is most of a frame interval
+/// old. Needing both keeps a fresh frame that happened to arrive just as we
+/// asked from being thrown away.
+fn was_queued(waited: Duration, age: Option<Duration>, interval: Duration) -> bool {
+    waited < QUEUED_GRAB_MAX && age.is_some_and(|age| age > interval.mul_f32(0.75))
+}
 
 pub fn stale_after_for_fps(fps: u32) -> Duration {
     let three_frames = Duration::from_millis(3000 / fps.max(1) as u64);
@@ -287,6 +347,7 @@ pub struct WebCapture {
     processor: FrameProcessor,
     detector: SignalDetector,
     results: CaptureResults,
+    frames: FrameSignal,
     rgb_buffer: Vec<u8>,
     learn: Option<LearnJob>,
     last_processed: Option<Instant>,
@@ -296,6 +357,10 @@ pub struct WebCapture {
     fps_timer: Instant,
     total_capture_time: Duration,
     total_process_time: Duration,
+    /// Queued frames skipped, and camera-to-published age, since the last log.
+    skipped_frames: u32,
+    total_age: Duration,
+    aged_frames: u32,
 }
 
 /// A camera the OS reports, whether or not a capture uses it.
@@ -558,6 +623,7 @@ impl WebCapture {
             processor,
             detection,
             CaptureResults::new(stale_after_for_fps(fps)),
+            FrameSignal::default(),
         );
         capture.open()?;
         Ok(capture)
@@ -575,6 +641,7 @@ impl WebCapture {
         processor: FrameProcessor,
         detection: SignalDetection,
         keep_retrying: bool,
+        frames: FrameSignal,
     ) -> Result<CaptureSlot, NokhwaError> {
         let (init_tx, init_rx) = mpsc::sync_channel(1);
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -598,6 +665,7 @@ impl WebCapture {
                     processor,
                     detection,
                     thread_results,
+                    frames,
                 );
                 match capture.open() {
                     Ok(()) => {
@@ -639,6 +707,7 @@ impl WebCapture {
         processor: FrameProcessor,
         detection: SignalDetection,
         results: CaptureResults,
+        frames: FrameSignal,
     ) -> Self {
         Self {
             name: name.to_string(),
@@ -650,6 +719,7 @@ impl WebCapture {
             processor,
             detector: SignalDetector::new(detection, Instant::now()),
             results,
+            frames,
             rgb_buffer: Vec::new(),
             learn: None,
             last_processed: None,
@@ -659,6 +729,9 @@ impl WebCapture {
             fps_timer: Instant::now(),
             total_capture_time: Duration::ZERO,
             total_process_time: Duration::ZERO,
+            skipped_frames: 0,
+            total_age: Duration::ZERO,
+            aged_frames: 0,
         }
     }
 
@@ -701,10 +774,24 @@ impl WebCapture {
             return Err(NokhwaError::GeneralError("camera is not open".into()));
         };
         let capture_start = Instant::now();
-        // Always grab, so the camera's queue never goes stale.
-        let frame = camera.frame()?;
+        // Always grab, so the camera's queue never goes stale. If processing
+        // fell behind, frames wait in the driver's queue and the oldest comes
+        // back first; skip those (no decode, so it's cheap) until a fresh one.
+        let interval = Duration::from_secs_f64(1.0 / self.fps.max(1) as f64);
+        let mut skipped = 0;
+        let frame = loop {
+            let grab_start = Instant::now();
+            let frame = camera.frame()?;
+            let waited = grab_start.elapsed();
+            if skipped < MAX_STALE_SKIPS && was_queued(waited, frame_age(&frame), interval) {
+                skipped += 1;
+                continue;
+            }
+            break frame;
+        };
         let now = Instant::now();
         let capture_duration = now - capture_start;
+        self.skipped_frames += skipped;
         self.results.heartbeat(now);
 
         // Low-CPU mode: while settled in NoSignal, only decode about once a second.
@@ -787,6 +874,11 @@ impl WebCapture {
         let process_duration = process_start.elapsed();
 
         self.results.publish(Arc::clone(&frame_out), status);
+        self.frames.notify();
+        if let Some(age) = frame_age(&frame) {
+            self.total_age += age;
+            self.aged_frames += 1;
+        }
 
         self.total_capture_time += capture_duration;
         self.total_process_time += process_duration;
@@ -911,13 +1003,31 @@ impl WebCapture {
         let avg_process_ms =
             (self.total_process_time.as_secs_f64() / self.frame_count as f64) * 1000.0;
         let total_frame_ms = avg_capture_ms + avg_process_ms;
+        // Camera capture to samples published (what the LEDs wait on).
+        let age = if self.aged_frames > 0 {
+            format!(
+                "{:.1}ms",
+                self.total_age.as_secs_f64() * 1000.0 / self.aged_frames as f64
+            )
+        } else {
+            "n/a".into()
+        };
 
         println!(
-            "FPS: {:.2} | Capture: {:.2}ms | Process: {:.2}ms | Total: {:.2}ms | Size: {}",
-            fps, avg_capture_ms, avg_process_ms, total_frame_ms, buffer_len
+            "FPS: {:.2} | Capture: {:.2}ms | Process: {:.2}ms | Total: {:.2}ms | Age: {} | Skipped: {} | Size: {}",
+            fps,
+            avg_capture_ms,
+            avg_process_ms,
+            total_frame_ms,
+            age,
+            self.skipped_frames,
+            buffer_len
         );
 
         self.frame_count = 0;
+        self.skipped_frames = 0;
+        self.total_age = Duration::ZERO;
+        self.aged_frames = 0;
         self.total_capture_time = Duration::ZERO;
         self.total_process_time = Duration::ZERO;
         self.fps_timer = Instant::now();
@@ -989,6 +1099,41 @@ mod tests {
         assert_eq!(fp.bottom, vec![[0, 20, 0], [0, 30, 0]]);
         assert_eq!(fp.left, vec![[2, 2, 2]]);
         assert_eq!(fp.right, vec![[3, 3, 3]]);
+    }
+
+    #[test]
+    fn only_instant_and_old_grabs_count_as_queued() {
+        let interval = Duration::from_millis(33);
+        let ms = Duration::from_millis;
+        // Returned instantly and a frame old: it sat in the queue.
+        assert!(was_queued(ms(0), Some(ms(40)), interval));
+        // Fresh frame that arrived just as we asked: keep it.
+        assert!(!was_queued(ms(0), Some(ms(3)), interval));
+        // We waited for it, so it's the newest even if its timestamp is old.
+        assert!(!was_queued(ms(20), Some(ms(40)), interval));
+        // No timestamp from the backend: never skip.
+        assert!(!was_queued(ms(0), None, interval));
+    }
+
+    #[test]
+    fn frame_signal_wakes_a_waiter_and_times_out_otherwise() {
+        let signal = FrameSignal::default();
+        let mut seen = 0;
+        let start = Instant::now();
+        assert!(!signal.wait_until(&mut seen, start + Duration::from_millis(20)));
+        assert!(start.elapsed() >= Duration::from_millis(20));
+
+        let notifier = signal.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            notifier.notify();
+        });
+        let start = Instant::now();
+        assert!(signal.wait_until(&mut seen, start + Duration::from_secs(5)));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        handle.join().unwrap();
+        // Already seen: waits for the next one.
+        assert!(!signal.wait_until(&mut seen, Instant::now() + Duration::from_millis(5)));
     }
 
     fn fmt(w: u32, h: u32, fps: u32, f: FrameFormat) -> CameraFormat {
