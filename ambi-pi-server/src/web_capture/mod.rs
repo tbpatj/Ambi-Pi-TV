@@ -3,8 +3,8 @@ pub mod signal;
 use crate::config::{
     CapturePixelFormat, CaptureResolution, EdgeType, Fingerprint, ProcessorConfig, SignalDetection,
 };
-use crate::frame_processing::{FrameProcessor, SampleLayout};
-use crate::utils::buffer_reader::BufferReader;
+use ambi_core::{FrameProcessor, SampleLayout};
+use ambi_core::BufferReader;
 use image::Rgb;
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType};

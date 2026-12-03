@@ -512,7 +512,7 @@ fn render_animation(
 mod tests {
     use super::*;
     use crate::config::{AppConfig, NoVideoConfig};
-    use crate::frame_processing::SampleLayout;
+    use ambi_core::SampleLayout;
     use crate::web_capture::signal::SignalStatus;
     use std::sync::{Arc, Mutex};
 

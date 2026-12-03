@@ -4,7 +4,7 @@
 #   scripts/build-pi.sh                 # 64-bit Raspberry Pi OS
 #   TARGET=armv7-unknown-linux-gnueabihf scripts/build-pi.sh   # 32-bit OS
 #
-# Output: ambi-pi-server/target/$TARGET/release/ambi-pi-backend
+# Output: target/$TARGET/release/ambi-pi-backend
 # Needs pnpm, Docker and cross (cargo install cross --git https://github.com/cross-rs/cross).
 set -euo pipefail
 
@@ -23,9 +23,10 @@ rm -rf "$root/ambi-pi-server/web"
 cp -R "$root/ambi-pi-frontend/build" "$root/ambi-pi-server/web"
 
 echo "==> Building server for $target"
+# From the workspace root, where Cross.toml is.
 (
-	cd "$root/ambi-pi-server"
-	cross build --release --features rpi --target "$target"
+	cd "$root"
+	cross build --release -p ambi-pi-backend --features rpi --target "$target"
 )
 
-echo "==> Done: ambi-pi-server/target/$target/release/ambi-pi-backend"
+echo "==> Done: target/$target/release/ambi-pi-backend"

@@ -1,0 +1,23 @@
+# Cross-compiling for Raspberry Pi with https://github.com/cross-rs/cross
+#
+#   cross build --release -p ambi-pi-backend --features rpi --target aarch64-unknown-linux-gnu
+#
+# Run it from the repository root: cross finds this file and the Dockerfiles
+# from the workspace root, but resolves `context` from the current directory.
+#
+# Both Pi targets build in our own Debian Bookworm images (ambi-pi-server/docker/), so the
+# binary needs at most glibc 2.36 and runs on Raspberry Pi OS Bookworm. The
+# stock cross images are Ubuntu 24.04 and produce binaries that need 2.39.
+# They also carry clang/libclang (bindgen for rs_ws281x, v4l2-sys-mit) and
+# cmake (mozjpeg-sys).
+
+[target.aarch64-unknown-linux-gnu.dockerfile]
+file = "ambi-pi-server/docker/Dockerfile.aarch64-unknown-linux-gnu"
+context = "ambi-pi-server/docker"
+
+[target.armv7-unknown-linux-gnueabihf.dockerfile]
+file = "ambi-pi-server/docker/Dockerfile.armv7-unknown-linux-gnueabihf"
+context = "ambi-pi-server/docker"
+
+[build.env]
+passthrough = ["BINDGEN_EXTRA_CLANG_ARGS", "AMBI_PI_UPDATE_REPO"]

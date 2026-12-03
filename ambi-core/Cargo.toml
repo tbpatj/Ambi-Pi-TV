@@ -1,0 +1,11 @@
+[package]
+name = "ambi-core"
+version = "0.1.0"
+edition = "2024"
+description = "Frame-to-LED-sample processing shared by the Pi server and the desktop companion."
+publish = false
+
+[dependencies]
+image.workspace = true
+rayon.workspace = true
+serde.workspace = true

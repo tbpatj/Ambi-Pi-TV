@@ -18,9 +18,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ambi-core"
+version = "0.1.0"
+dependencies = [
+ "image 0.24.9",
+ "rayon",
+ "serde",
+]
+
+[[package]]
 name = "ambi-pi-backend"
 version = "0.1.4"
 dependencies = [
+ "ambi-core",
  "axum",
  "bindgen 0.69.5",
  "image 0.24.9",

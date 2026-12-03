@@ -10,20 +10,15 @@ permissions:
 
 jobs:
   server:
-    name: Server (test)
+    name: Rust workspace (test)
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: ambi-pi-server
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ambi-pi-server
       # nasm: mozjpeg's x86 SIMD. libclang: bindgen for the V4L2 bindings.
       - run: sudo apt-get update && sudo apt-get install -y nasm libclang-dev
-      - run: cargo test --locked
+      - run: cargo test --workspace --locked
 
   frontend:
     name: Frontend (check + build)
@@ -78,13 +73,13 @@ jobs:
         # Same pinned revision as release.yml.
         run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
       - name: Build server
-        working-directory: ambi-pi-server
+        # From the workspace root, where Cross.toml is.
         env:
           AMBI_PI_UPDATE_REPO: ${{ github.repository }}
-        run: cross build --release --locked --features rpi --target ${{ matrix.target }}
+        run: cross build --release --locked -p ambi-pi-backend --features rpi --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: ambi-pi-backend-${{ matrix.target }}-${{ github.sha }}
-          path: ambi-pi-server/target/${{ matrix.target }}/release/ambi-pi-backend
+          path: target/${{ matrix.target }}/release/ambi-pi-backend
           if-no-files-found: error
           retention-days: 14

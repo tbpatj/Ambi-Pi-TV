@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["ambi-core", "ambi-pi-server"]
+
+# Versions shared by more than one member, so they can't drift apart.
+[workspace.dependencies]
+ambi-core = { path = "ambi-core" }
+image = "0.24"
+rayon = "1.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true

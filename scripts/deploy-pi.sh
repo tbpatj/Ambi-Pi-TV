@@ -10,7 +10,7 @@ set -euo pipefail
 host="${1:?usage: scripts/deploy-pi.sh user@pi-host}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target="${TARGET:-aarch64-unknown-linux-gnu}"
-bin="$root/ambi-pi-server/target/$target/release/ambi-pi-backend"
+bin="$root/target/$target/release/ambi-pi-backend"
 
 [ -f "$bin" ] || { echo "no build at $bin; run scripts/build-pi.sh first" >&2; exit 1; }
 

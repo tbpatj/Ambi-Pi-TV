@@ -1,6 +1,9 @@
 use crate::device::peripheral::{ADDRESSABLE_PINS, Ws281xPeripheral};
 use crate::error::{AppError, AppResult};
-pub use crate::frame_processing::edge_type::EdgeType;
+// Processor settings live in ambi-core (shared with the desktop companion);
+// re-exported so the rest of the server keeps using `crate::config::*`.
+pub use ambi_core::config::{AspectRatio, DeadzoneConfig, ProcessorConfig, Xy};
+pub use ambi_core::EdgeType;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -33,55 +36,6 @@ fn sync_parent_dir(path: &Path) {
     }
     #[cfg(not(unix))]
     let _ = path;
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Xy<T> {
-    pub x: T,
-    pub y: T,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct DeadzoneConfig {
-    pub threshold: i32,
-    pub decrease: f32,
-    pub power: f32,
-}
-
-impl Default for DeadzoneConfig {
-    fn default() -> Self {
-        Self {
-            threshold: 70,
-            decrease: 38.0,
-            power: 3.0,
-        }
-    }
-}
-
-/// Shape of the picture inside the captured frame, e.g. 2.39 × 1 for a
-/// letterboxed film. Only the centred area of this shape is sampled.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct AspectRatio {
-    pub width: f32,
-    pub height: f32,
-}
-
-impl AspectRatio {
-    pub fn validate(&self) -> AppResult<()> {
-        let ok = self.width.is_finite()
-            && self.height.is_finite()
-            && self.width > 0.0
-            && self.height > 0.0
-            && (0.2..=10.0).contains(&(self.width / self.height));
-        if ok {
-            Ok(())
-        } else {
-            Err(AppError::Invalid(
-                "aspect_ratio: width and height must be positive, with a ratio between 1:5 and 10:1"
-                    .into(),
-            ))
-        }
-    }
 }
 
 /// A camera resolution in pixels.
@@ -120,30 +74,6 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ProcessorConfig {
-    pub iterations: Xy<i32>,
-    pub sample_size: Xy<i32>,
-    pub padding: Xy<i32>,
-    #[serde(default)]
-    pub deadzone: DeadzoneConfig,
-    /// `null` = sample the full frame.
-    #[serde(default)]
-    pub aspect_ratio: Option<AspectRatio>,
-}
-
-impl ProcessorConfig {
-    pub fn default_tv() -> Self {
-        Self {
-            iterations: Xy { x: 60, y: 40 },
-            sample_size: Xy { x: 40, y: 40 },
-            padding: Xy { x: 0, y: 0 },
-            deadzone: DeadzoneConfig::default(),
-            aspect_ratio: None,
-        }
-    }
 }
 
 /// A remembered "there is no picture" screen (e.g. a capture card's own
@@ -244,7 +174,9 @@ impl CaptureConfig {
             resolution.validate()?;
         }
         if let Some(aspect) = &self.processor.aspect_ratio {
-            aspect.validate()?;
+            aspect
+                .validate()
+                .map_err(|e| AppError::Invalid(e.into()))?;
         }
         let fingerprints = &self.detection.no_signal_fingerprints;
         if fingerprints.len() > MAX_FINGERPRINTS {

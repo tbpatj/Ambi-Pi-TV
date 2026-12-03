@@ -74,15 +74,15 @@ jobs:
         run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
 
       - name: Build server
-        working-directory: ambi-pi-server
+        # From the workspace root, where Cross.toml is.
         env:
           # Compiled in so the device knows where to look for updates.
           AMBI_PI_UPDATE_REPO: ${{ github.repository }}
-        run: cross build --release --locked --features rpi --target ${{ matrix.target }}
+        run: cross build --release --locked -p ambi-pi-backend --features rpi --target ${{ matrix.target }}
 
       - name: Check it runs on Raspberry Pi OS Bookworm (glibc 2.36)
         run: |
-          bin=ambi-pi-server/target/${{ matrix.target }}/release/ambi-pi-backend
+          bin=target/${{ matrix.target }}/release/ambi-pi-backend
           needed=$(strings "$bin" | grep -oE '^GLIBC_2\.[0-9]+$' | sort -V | tail -n1)
           echo "needs $needed"
           if [ "$(printf '%s\n' "$needed" GLIBC_2.36 | sort -V | tail -n1)" != GLIBC_2.36 ]; then
@@ -93,7 +93,7 @@ jobs:
       - name: Collect binary
         run: |
           mkdir dist
-          cp ambi-pi-server/target/${{ matrix.target }}/release/ambi-pi-backend dist/ambi-pi-backend-${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/ambi-pi-backend dist/ambi-pi-backend-${{ matrix.target }}
 
       - uses: actions/upload-artifact@v4
         with:

@@ -7,7 +7,7 @@ use crate::config::{
 use crate::device::playback::PlaybackState;
 use crate::device::strip::{ControlMode, LedStrip, TickContext};
 use crate::error::{AppError, AppResult};
-use crate::frame_processing::{FrameProcessor, SampleLayout};
+use ambi_core::{FrameProcessor, SampleLayout};
 use crate::platform;
 use crate::web_capture::signal::{SignalReason, SignalState, SignalStatus};
 use crate::web_capture::{

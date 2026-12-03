@@ -10,7 +10,7 @@
 //! `CaptureResults::signal_at`.
 
 use crate::config::{EdgeType, Fingerprint, SignalDetection};
-use crate::frame_processing::SampleLayout;
+use ambi_core::SampleLayout;
 use image::Rgb;
 use serde::Serialize;
 use std::time::{Duration, Instant};

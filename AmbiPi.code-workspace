@@ -1,6 +1,7 @@
 {
   "folders": [
     { "path": "ambi-pi-server", },
+    { "path": "ambi-core" },
     { "path": "old-ambi-pi-server" },
     { "path": "ambi-pi-frontend" },
   ],
