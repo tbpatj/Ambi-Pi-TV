@@ -88,9 +88,10 @@ async fn forward_shutdown_signals() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let (Ok(mut term), Ok(mut int)) =
-            (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
-        else {
+        let (Ok(mut term), Ok(mut int)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) else {
             eprintln!("couldn't install signal handlers; stop will not be graceful");
             return;
         };
@@ -151,6 +152,7 @@ pub async fn serve(state: Arc<AppState>) {
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
         .route("/api/update/rollback", post(update_rollback))
+        .route("/api/update/channel", post(update_channel))
         .fallback(crate::web::serve_frontend)
         .layer(CorsLayer::permissive())
         .with_state(state);
@@ -174,9 +176,7 @@ fn update_error(err: crate::update::UpdateError) -> Response {
         }
         UpdateError::Busy => StatusCode::CONFLICT,
         UpdateError::Network(_) => StatusCode::BAD_GATEWAY,
-        UpdateError::Verification(_) | UpdateError::Install(_) => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        UpdateError::Verification(_) | UpdateError::Install(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(json!({ "error": err.to_string() }))).into_response()
 }
@@ -219,6 +219,20 @@ async fn update_apply() -> Result<Json<serde_json::Value>, Response> {
     let version = run_update(crate::update::apply).await?;
     restart_soon();
     Ok(Json(json!({ "installed": version, "restarting": true })))
+}
+
+#[derive(serde::Deserialize)]
+struct ChannelBody {
+    channel: crate::update::Channel,
+}
+
+/// Choose stable or beta releases. Installs nothing.
+async fn update_channel(
+    Json(body): Json<ChannelBody>,
+) -> Result<Json<crate::update::Status>, Response> {
+    run_update(move || crate::update::set_channel(body.channel))
+        .await
+        .map(Json)
 }
 
 async fn update_rollback() -> Result<Json<serde_json::Value>, Response> {

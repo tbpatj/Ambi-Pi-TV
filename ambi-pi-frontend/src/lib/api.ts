@@ -310,6 +310,9 @@ export function setPixels(id: string, pixels: [number, number, number][]): Promi
 
 // --- Software updates (see ambi-pi-server/src/update.rs) -------------------
 
+/** `stable`: full releases only. `beta`: prereleases too. */
+export type UpdateChannel = 'stable' | 'beta';
+
 export interface UpdateStatus {
 	version: string;
 	/** Rust target triple, e.g. aarch64-unknown-linux-gnu. */
@@ -325,6 +328,7 @@ export interface UpdateStatus {
 	busy: boolean;
 	/** Unix ms the server process started; changes on every restart. */
 	startedAtMs: number;
+	channel: UpdateChannel;
 }
 
 export interface UpdateCheck {
@@ -334,6 +338,9 @@ export interface UpdateCheck {
 	publishedAt: string | null;
 	notes: string | null;
 	url: string;
+	channel: UpdateChannel;
+	/** The newest release is a beta. */
+	prerelease: boolean;
 }
 
 export function getUpdateStatus(): Promise<UpdateStatus> {
@@ -348,6 +355,14 @@ export function checkForUpdate(): Promise<UpdateCheck> {
 /** Download, verify and install the latest release, then restart the server. */
 export function applyUpdate(): Promise<{ installed: string; restarting: boolean }> {
 	return request('/api/update/apply', { method: 'POST' });
+}
+
+/** Choose stable or beta releases. Installs nothing. */
+export function setUpdateChannel(channel: UpdateChannel): Promise<UpdateStatus> {
+	return request<UpdateStatus>('/api/update/channel', {
+		method: 'POST',
+		body: JSON.stringify({ channel })
+	});
 }
 
 /** Swap back to the previously installed version, then restart the server. */

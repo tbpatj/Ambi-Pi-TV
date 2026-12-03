@@ -4,7 +4,8 @@
 //! [`check`] and, only when the user presses the button, [`apply`].
 //!
 //! Applying an update:
-//! 1. Fetch the latest release again (never trust a URL from the client).
+//! 1. Pick the newest release on the device's channel again (never trust a
+//!    URL from the client).
 //! 2. Download `ambi-pi-backend-<target>` and its `.minisig`.
 //! 3. Verify the minisign signature against the public key compiled into
 //!    this binary, and check the signed trusted comment names exactly the
@@ -18,6 +19,11 @@
 //! ([`mark_healthy`]). If it keeps dying before that, [`on_startup`] puts the
 //! old binary back after [`MAX_START_ATTEMPTS`] tries. The Updates page can
 //! also swap back to the previous version by hand ([`rollback`]).
+//!
+//! Channels: on `stable` (the default) only full releases are offered. On
+//! `beta` the newest of any release, including prereleases (`v0.2.0-beta.1`
+//! tags), is offered. The choice is stored in `update-state.json` and set from
+//! the Updates page ([`set_channel`]).
 //!
 //! Builds without `AMBI_PI_UPDATE_REPO` (set by the release workflow) or
 //! without `keys/update.pub` report updates as not configured.
@@ -45,6 +51,8 @@ const MAX_START_ATTEMPTS: u32 = 3;
 const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SIGNATURE_BYTES: u64 = 16 * 1024;
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Releases looked at when picking the newest one; GitHub lists newest first.
+const RELEASES_PER_PAGE: u32 = 30;
 
 static INSTALL_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Unix ms this process started; lets the Updates page tell a restart
@@ -96,9 +104,7 @@ type UpdateResult<T> = Result<T, UpdateError>;
 /// The binary's path as it was at startup. `current_exe()` can't be used
 /// later: once the running file is renamed to `.old`, it points there.
 fn install_path() -> &'static Path {
-    INSTALL_PATH.get_or_init(|| {
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from(BIN_NAME))
-    })
+    INSTALL_PATH.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from(BIN_NAME)))
 }
 
 fn sibling(suffix: &str) -> PathBuf {
@@ -112,9 +118,31 @@ fn state_path() -> PathBuf {
     install_path().with_file_name("update-state.json")
 }
 
+/// Which releases a device is offered.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    /// Full releases only.
+    #[default]
+    Stable,
+    /// Prereleases too (`v0.2.0-beta.1`), whichever is newest.
+    Beta,
+}
+
+impl std::fmt::Display for Channel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        })
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateState {
+    #[serde(default)]
+    channel: Channel,
     /// Unix seconds when the running binary was installed by an update or
     /// rollback. Missing for a binary copied over by hand.
     installed_at: Option<u64>,
@@ -198,7 +226,9 @@ pub fn on_startup() -> Startup {
     pending.attempts += 1;
     let attempts = pending.attempts;
     if attempts <= MAX_START_ATTEMPTS {
-        println!("update {VERSION}: start {attempts}/{MAX_START_ATTEMPTS} before it counts as good");
+        println!(
+            "update {VERSION}: start {attempts}/{MAX_START_ATTEMPTS} before it counts as good"
+        );
         if let Err(err) = save_state(&state) {
             eprintln!("couldn't save update state: {err}");
         }
@@ -278,6 +308,7 @@ pub struct Status {
     pub last_rollback: Option<RollbackNote>,
     pub busy: bool,
     pub started_at_ms: u64,
+    pub channel: Channel,
 }
 
 pub fn status() -> Status {
@@ -300,7 +331,21 @@ pub fn status() -> Status {
         last_rollback: state.last_rollback,
         busy: BUSY.load(Ordering::SeqCst),
         started_at_ms: started_at_ms(),
+        channel: state.channel,
     }
+}
+
+/// Switch between stable and beta releases. Installs nothing; the next check
+/// uses the new channel.
+pub fn set_channel(channel: Channel) -> UpdateResult<Status> {
+    let mut state = load_state();
+    if state.channel != channel {
+        state.channel = channel;
+        save_state(&state)
+            .map_err(|err| UpdateError::Install(format!("saving update channel: {err}")))?;
+        println!("update channel: {channel}");
+    }
+    Ok(status())
 }
 
 #[derive(Debug, Serialize)]
@@ -312,20 +357,21 @@ pub struct CheckResult {
     pub published_at: Option<String>,
     pub notes: Option<String>,
     pub url: String,
+    pub channel: Channel,
+    /// The newest release is a beta.
+    pub prerelease: bool,
 }
 
 pub fn check() -> UpdateResult<CheckResult> {
     let (repo, _) = config()?;
-    let release = latest_release(repo)?;
-    let latest = release_version(&release)?;
-    let current = current_version();
-    // Only offer it if this device's binary is actually in the release.
-    let has_asset = find_asset(&release, &asset_name()).is_some()
-        && find_asset(&release, &signature_name()).is_some();
+    let channel = load_state().channel;
+    let (release, latest) = newest_release(repo, channel)?;
     Ok(CheckResult {
         current_version: VERSION.into(),
         latest_version: latest.to_string(),
-        update_available: has_asset && latest > current,
+        update_available: latest > current_version(),
+        channel,
+        prerelease: is_prerelease(&release, &latest),
         published_at: release.published_at,
         notes: release.body,
         url: release.html_url,
@@ -351,14 +397,13 @@ impl Drop for BusyGuard {
     }
 }
 
-/// Download, verify and install the latest release. The caller restarts the
+/// Download, verify and install the newest release on the device's channel. The caller restarts the
 /// process afterwards (see `shutdown::request_restart`). Returns the
 /// installed version.
 pub fn apply() -> UpdateResult<String> {
     let _busy = BusyGuard::acquire()?;
     let (repo, public_key) = config()?;
-    let release = latest_release(repo)?;
-    let latest = release_version(&release)?;
+    let (release, latest) = newest_release(repo, load_state().channel)?;
     if latest <= current_version() {
         return Err(UpdateError::UpToDate);
     }
@@ -374,7 +419,13 @@ pub fn apply() -> UpdateResult<String> {
         .map_err(|_| UpdateError::Verification("signature file isn't text".into()))?;
     let binary = download(&binary_asset.browser_download_url, MAX_BINARY_BYTES)?;
 
-    verify(&public_key, &binary, &signature, &latest.to_string(), TARGET)?;
+    verify(
+        &public_key,
+        &binary,
+        &signature,
+        &latest.to_string(),
+        TARGET,
+    )?;
     println!("update: signature ok");
 
     let new_path = sibling(".new");
@@ -391,7 +442,9 @@ pub fn apply() -> UpdateResult<String> {
     if let Err(err) = fs::rename(&new_path, install_path()) {
         // Put the running version back where it was.
         let _ = fs::rename(&old_path, install_path());
-        return Err(UpdateError::Install(format!("moving new binary into place: {err}")));
+        return Err(UpdateError::Install(format!(
+            "moving new binary into place: {err}"
+        )));
     }
 
     let mut state = load_state();
@@ -415,7 +468,9 @@ pub fn rollback() -> UpdateResult<Option<String>> {
     let _busy = BusyGuard::acquire()?;
     let old_path = sibling(".old");
     if !old_path.exists() {
-        return Err(UpdateError::Install("no previous version to roll back to".into()));
+        return Err(UpdateError::Install(
+            "no previous version to roll back to".into(),
+        ));
     }
     let swap = sibling(".swap");
     fs::rename(install_path(), &swap)
@@ -436,7 +491,10 @@ pub fn rollback() -> UpdateResult<Option<String>> {
     if let Err(err) = save_state(&state) {
         eprintln!("couldn't save update state: {err}");
     }
-    println!("rollback: restored {}; restarting", restored.as_deref().unwrap_or("previous version"));
+    println!(
+        "rollback: restored {}; restarting",
+        restored.as_deref().unwrap_or("previous version")
+    );
     Ok(restored)
 }
 
@@ -465,6 +523,10 @@ fn signature_name() -> String {
 #[derive(Debug, Deserialize)]
 struct Release {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     html_url: String,
     published_at: Option<String>,
     body: Option<String>,
@@ -481,10 +543,33 @@ fn find_asset<'a>(release: &'a Release, name: &str) -> Option<&'a Asset> {
     release.assets.iter().find(|asset| asset.name == name)
 }
 
-fn release_version(release: &Release) -> UpdateResult<Version> {
-    let tag = release.tag_name.trim_start_matches('v');
-    Version::parse(tag)
-        .map_err(|_| UpdateError::NoRelease(format!("latest release tag {} isn't a version", release.tag_name)))
+fn release_version(release: &Release) -> Option<Version> {
+    Version::parse(release.tag_name.trim_start_matches('v')).ok()
+}
+
+/// Marked as a prerelease on GitHub, or has a `-beta.N`-style version.
+fn is_prerelease(release: &Release, version: &Version) -> bool {
+    release.prerelease || !version.pre.is_empty()
+}
+
+/// The newest release `channel` allows that has this device's binary and
+/// signature in it.
+fn pick_release(releases: Vec<Release>, channel: Channel) -> Option<(Release, Version)> {
+    releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| release_version(&release).map(|version| (release, version)))
+        .filter(|(release, version)| channel == Channel::Beta || !is_prerelease(release, version))
+        .filter(|(release, _)| {
+            find_asset(release, &asset_name()).is_some()
+                && find_asset(release, &signature_name()).is_some()
+        })
+        .max_by(|(_, a), (_, b)| a.cmp(b))
+}
+
+fn newest_release(repo: &str, channel: Channel) -> UpdateResult<(Release, Version)> {
+    pick_release(releases(repo)?, channel)
+        .ok_or_else(|| UpdateError::NoRelease(format!("no {channel} release for this device yet")))
 }
 
 fn agent() -> ureq::Agent {
@@ -495,9 +580,9 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// Latest published, non-prerelease release.
-fn latest_release(repo: &str) -> UpdateResult<Release> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+/// The repo's most recent releases, newest first (prereleases included).
+fn releases(repo: &str) -> UpdateResult<Vec<Release>> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}");
     match agent()
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -505,11 +590,11 @@ fn latest_release(repo: &str) -> UpdateResult<Release> {
     {
         Ok(mut response) => response
             .body_mut()
-            .read_json::<Release>()
+            .read_json::<Vec<Release>>()
             .map_err(|err| UpdateError::Network(err.to_string())),
-        Err(ureq::Error::StatusCode(404)) => {
-            Err(UpdateError::NoRelease(format!("{repo} has no published releases")))
-        }
+        Err(ureq::Error::StatusCode(404)) => Err(UpdateError::NoRelease(format!(
+            "can't find the {repo} repo"
+        ))),
         Err(err) => Err(UpdateError::Network(err.to_string())),
     }
 }
@@ -605,7 +690,10 @@ fn preflight(path: &Path, version: &str) -> UpdateResult<()> {
     }
     let expected = signed_comment(version, TARGET);
     if stdout.trim() != expected {
-        return Err(fail(format!("reported \"{}\", expected \"{expected}\"", stdout.trim())));
+        return Err(fail(format!(
+            "reported \"{}\", expected \"{expected}\"",
+            stdout.trim()
+        )));
     }
     Ok(())
 }
@@ -662,17 +750,111 @@ mod tests {
         assert!(verify(&pk, data, &sig, "1.0.0", "armv7-unknown-linux-gnueabihf").is_err());
     }
 
-    #[test]
-    fn release_tags_parse_with_or_without_v() {
-        let release = |tag: &str| Release {
+    fn release(tag: &str) -> Release {
+        Release {
             tag_name: tag.into(),
+            draft: false,
+            prerelease: tag.contains('-'),
             html_url: String::new(),
             published_at: None,
             body: None,
-            assets: vec![],
-        };
-        assert_eq!(release_version(&release("v0.2.0")).unwrap(), Version::new(0, 2, 0));
-        assert_eq!(release_version(&release("0.2.0")).unwrap(), Version::new(0, 2, 0));
-        assert!(release_version(&release("latest")).is_err());
+            assets: [asset_name(), signature_name()]
+                .into_iter()
+                .map(|name| Asset {
+                    browser_download_url: format!("https://example.com/{name}"),
+                    name,
+                })
+                .collect(),
+        }
+    }
+
+    fn picked(releases: Vec<Release>, channel: Channel) -> Option<String> {
+        pick_release(releases, channel).map(|(_, version)| version.to_string())
+    }
+
+    #[test]
+    fn stable_skips_betas() {
+        let releases = vec![
+            release("v0.2.0-beta.1"),
+            release("v0.1.3"),
+            release("v0.1.2"),
+        ];
+        assert_eq!(picked(releases, Channel::Stable).as_deref(), Some("0.1.3"));
+    }
+
+    #[test]
+    fn stable_skips_beta_versions_not_marked_prerelease() {
+        let mut beta = release("v0.2.0-beta.1");
+        beta.prerelease = false;
+        assert_eq!(
+            picked(vec![beta, release("v0.1.3")], Channel::Stable).as_deref(),
+            Some("0.1.3")
+        );
+    }
+
+    #[test]
+    fn beta_takes_the_newest_of_either() {
+        let releases = vec![
+            release("v0.2.0-beta.2"),
+            release("v0.2.0-beta.1"),
+            release("v0.1.3"),
+        ];
+        assert_eq!(
+            picked(releases, Channel::Beta).as_deref(),
+            Some("0.2.0-beta.2")
+        );
+        // Once 0.2.0 ships it beats its betas.
+        let releases = vec![
+            release("v0.2.0"),
+            release("v0.2.0-beta.2"),
+            release("v0.1.3"),
+        ];
+        assert_eq!(picked(releases, Channel::Beta).as_deref(), Some("0.2.0"));
+    }
+
+    #[test]
+    fn picks_by_version_not_list_order() {
+        let releases = vec![release("v0.1.2"), release("v0.1.10"), release("v0.1.3")];
+        assert_eq!(picked(releases, Channel::Stable).as_deref(), Some("0.1.10"));
+    }
+
+    #[test]
+    fn skips_drafts_bad_tags_and_releases_without_this_binary() {
+        let mut draft = release("v0.3.0");
+        draft.draft = true;
+        let mut unsigned = release("v0.2.1");
+        unsigned
+            .assets
+            .retain(|asset| !asset.name.ends_with(".minisig"));
+        let mut other_target = release("v0.2.0");
+        other_target.assets.clear();
+        let releases = vec![
+            draft,
+            unsigned,
+            other_target,
+            release("nightly"),
+            release("v0.1.3"),
+        ];
+        assert_eq!(picked(releases, Channel::Beta).as_deref(), Some("0.1.3"));
+        assert_eq!(picked(vec![release("nightly")], Channel::Beta), None);
+    }
+
+    #[test]
+    fn channel_defaults_to_stable_for_old_state_files() {
+        let state: UpdateState = serde_json::from_str(r#"{"installedAt": 1}"#).unwrap();
+        assert_eq!(state.channel, Channel::Stable);
+    }
+
+    #[test]
+    fn release_tags_parse_with_or_without_v() {
+        assert_eq!(
+            release_version(&release("v0.2.0")).unwrap(),
+            Version::new(0, 2, 0)
+        );
+        assert_eq!(
+            release_version(&release("0.2.0")).unwrap(),
+            Version::new(0, 2, 0)
+        );
+        assert!(release_version(&release("latest")).is_none());
     }
 }

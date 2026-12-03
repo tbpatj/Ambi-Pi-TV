@@ -4,6 +4,8 @@
 	 * release when opened, and installs it only when the user presses Update.
 	 * The server verifies the release's signature, swaps the binary and
 	 * restarts; this page waits for it to come back on the new version.
+	 * "Beta updates" switches the device to the beta channel, which also
+	 * offers prereleases.
 	 */
 	import { goto } from '$app/navigation';
 	import {
@@ -11,11 +13,14 @@
 		checkForUpdate,
 		getUpdateStatus,
 		rollBackUpdate,
+		setUpdateChannel,
+		type UpdateChannel,
 		type UpdateCheck,
 		type UpdateStatus
 	} from '$lib/api';
 	import Button from '$lib/components/input/Button.svelte';
 	import BreadCrumb from '$lib/components/layout/BreadCrumb.svelte';
+	import Switch from '$lib/components/input/Switch.svelte';
 	import SettingRow from '$lib/components/layout/SettingRow.svelte';
 	import { onDestroy, onMount } from 'svelte';
 
@@ -33,6 +38,8 @@
 	let actionError = $state('');
 	let doneMessage = $state('');
 	let rollbackArmed = $state(false);
+	let switchingChannel = $state(false);
+	let channelError = $state('');
 	let destroyed = false;
 
 	const updateAvailable = $derived(Boolean(check?.updateAvailable));
@@ -112,6 +119,23 @@
 
 	const install = () => runAction(applyUpdate, 'Update');
 
+	async function changeChannel(channel: UpdateChannel) {
+		if (!status || working || switchingChannel) return;
+		switchingChannel = true;
+		channelError = '';
+		try {
+			status = await setUpdateChannel(channel);
+		} catch (error) {
+			channelError = error instanceof Error ? error.message : 'Couldn’t change the channel';
+			return;
+		} finally {
+			switchingChannel = false;
+		}
+		check = null;
+		doneMessage = '';
+		await runCheck();
+	}
+
 	function rollBack() {
 		if (!rollbackArmed) {
 			rollbackArmed = true;
@@ -152,7 +176,9 @@
 			const published = formatDate(check.publishedAt);
 			return published ? `Released ${published}` : undefined;
 		}
-		return `Latest release ${check.latestVersion}`;
+		return check.channel === 'beta'
+			? `Latest release ${check.latestVersion}`
+			: `Latest stable ${check.latestVersion}`;
 	});
 </script>
 
@@ -236,6 +262,22 @@
 								>
 							</a>
 						{/if}
+						<SettingRow
+							icon="science"
+							label="Beta updates"
+							detail="Offer test builds before release"
+							error={channelError || undefined}
+							divider
+							for="beta-updates"
+						>
+							<Switch
+								id="beta-updates"
+								label="Beta updates"
+								checked={status.channel === 'beta'}
+								disabled={working || checking || switchingChannel}
+								onchange={(on) => changeChannel(on ? 'beta' : 'stable')}
+							/>
+						</SettingRow>
 						{#if status.lastRollback}
 							<div class="flex items-center gap-3 border-t border-white/5 px-4 py-3">
 								<span

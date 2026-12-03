@@ -35,7 +35,10 @@ pub async fn serve_frontend(uri: Uri) -> Response {
 
     // Client-side routes (/device/abc, ...) load the SPA shell. Missing files
     // that look like assets get a real 404 so broken links are obvious.
-    let looks_like_file = path.rsplit('/').next().is_some_and(|name| name.contains('.'));
+    let looks_like_file = path
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.contains('.'));
     if !looks_like_file && let Some(response) = asset_response("index.html") {
         return response;
     }
