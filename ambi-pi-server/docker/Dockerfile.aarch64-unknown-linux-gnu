@@ -7,8 +7,9 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 
 ARG DEBIAN_FRONTEND=noninteractive
 # clang/libclang for bindgen (rs_ws281x, v4l2-sys-mit), cmake for mozjpeg-sys.
+# git: rs_ws281x's build script runs `git submodule update` (result ignored).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates make cmake pkg-config clang libclang-dev \
+      ca-certificates git make cmake pkg-config clang libclang-dev \
       gcc g++ libc6-dev \
       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
     && rm -rf /var/lib/apt/lists/*
