@@ -2,13 +2,19 @@
 #
 #   cross build --release --features rpi --target aarch64-unknown-linux-gnu
 #
-# mozjpeg-sys (cmake), rs_ws281x and v4l2-sys-mit (bindgen) compile C code,
-# so the build image needs clang/libclang and cmake.
+# Both Pi targets build in our own Debian Bookworm images (docker/), so the
+# binary needs at most glibc 2.36 and runs on Raspberry Pi OS Bookworm. The
+# stock cross images are Ubuntu 24.04 and produce binaries that need 2.39.
+# They also carry clang/libclang (bindgen for rs_ws281x, v4l2-sys-mit) and
+# cmake (mozjpeg-sys).
 
-[build]
-pre-build = [
-  "apt-get update && apt-get install -y --no-install-recommends libclang-dev clang cmake",
-]
+[target.aarch64-unknown-linux-gnu.dockerfile]
+file = "docker/Dockerfile.aarch64-unknown-linux-gnu"
+context = "docker"
+
+[target.armv7-unknown-linux-gnueabihf.dockerfile]
+file = "docker/Dockerfile.armv7-unknown-linux-gnueabihf"
+context = "docker"
 
 [build.env]
 passthrough = ["BINDGEN_EXTRA_CLANG_ARGS", "AMBI_PI_UPDATE_REPO"]

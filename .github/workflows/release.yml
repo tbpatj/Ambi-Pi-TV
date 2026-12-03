@@ -64,6 +64,16 @@ jobs:
           AMBI_PI_UPDATE_REPO: ${{ github.repository }}
         run: cross build --release --locked --features rpi --target ${{ matrix.target }}
 
+      - name: Check it runs on Raspberry Pi OS Bookworm (glibc 2.36)
+        run: |
+          bin=ambi-pi-server/target/${{ matrix.target }}/release/ambi-pi-backend
+          needed=$(strings "$bin" | grep -oE '^GLIBC_2\.[0-9]+$' | sort -V | tail -n1)
+          echo "needs $needed"
+          if [ "$(printf '%s\n' "$needed" GLIBC_2.36 | sort -V | tail -n1)" != GLIBC_2.36 ]; then
+            echo "::error::binary needs $needed; Raspberry Pi OS Bookworm has GLIBC_2.36"
+            exit 1
+          fi
+
       - name: Collect binary
         run: |
           mkdir dist

@@ -20,10 +20,15 @@ if [ ! -f "$bin" ]; then
 	exit 1
 fi
 
-"$bin" --version >/dev/null || {
-	echo "$bin doesn't run on this Pi (wrong architecture or OS too old?)" >&2
+chmod +x "$bin"
+if ! out="$("$bin" --version 2>&1)"; then
+	echo "$bin doesn't run on this Pi:" >&2
+	echo "  $out" >&2
+	echo "  file:    $(file -b "$bin" 2>/dev/null || echo '?') ($(stat -c %s "$bin") bytes)" >&2
+	echo "  machine: $(uname -m), userland: $(getconf LONG_BIT)-bit, $(ldd --version 2>&1 | head -n1)" >&2
 	exit 1
-}
+fi
+echo "installing $out"
 
 install -d "$dir"
 systemctl stop ambi-pi 2>/dev/null || true
