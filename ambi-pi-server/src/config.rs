@@ -103,6 +103,16 @@ impl CaptureResolution {
     }
 }
 
+/// Pixel format to ask the camera for. MJPEG is compressed by the capture
+/// card (smaller, works at big sizes over USB); YUYV is uncompressed (skips
+/// the card's encoder and our JPEG decode, usually only at small sizes).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum CapturePixelFormat {
+    Mjpeg,
+    Yuyv,
+}
+
 /// Lets a patch field tell "missing" (`None`) apart from `null` (`Some(None)`).
 fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -219,6 +229,9 @@ pub struct CaptureConfig {
     /// pixels of whatever resolution the camera delivers.
     #[serde(default)]
     pub resolution: Option<CaptureResolution>,
+    /// Pixel format to ask the camera for. `null` = automatic.
+    #[serde(default)]
+    pub format: Option<CapturePixelFormat>,
     pub processor: ProcessorConfig,
     /// No-signal detection settings. Also accepted as `signal` on input.
     #[serde(default, alias = "signal")]
@@ -263,6 +276,9 @@ pub struct CapturePatch {
     /// Missing = unchanged; `null` = back to the camera's default format.
     #[serde(default, deserialize_with = "double_option")]
     pub resolution: Option<Option<CaptureResolution>>,
+    /// Missing = unchanged; `null` = automatic.
+    #[serde(default, deserialize_with = "double_option")]
+    pub format: Option<Option<CapturePixelFormat>>,
     pub processor: Option<ProcessorConfig>,
     /// Replaces the whole detection config. Also accepted as `signal`.
     #[serde(default, alias = "signal")]
@@ -823,6 +839,7 @@ impl AppConfig {
                 camera_name: None,
                 fps: 30,
                 resolution: None,
+                format: None,
                 processor: ProcessorConfig::default_tv(),
                 detection: SignalDetection::default(),
             }],
@@ -1463,6 +1480,7 @@ mod tests {
             camera_name: None,
             fps: 30,
             resolution: None,
+            format: None,
             processor: ProcessorConfig::default_tv(),
             detection: SignalDetection::default(),
         };

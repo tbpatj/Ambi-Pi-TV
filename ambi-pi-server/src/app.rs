@@ -360,7 +360,8 @@ impl AppState {
         let respawn = patch.camera_index.is_some()
             || patch.camera_name.is_some()
             || patch.fps.is_some()
-            || patch.resolution.is_some();
+            || patch.resolution.is_some()
+            || patch.format.is_some();
         // Box size and padding are in camera pixels; unless the patch sets
         // them, keep them covering the same part of the picture.
         let keep_processor = patch.processor.is_none();
@@ -983,6 +984,9 @@ impl Inner {
         if let Some(resolution) = patch.resolution {
             next.resolution = resolution;
         }
+        if let Some(format) = patch.format {
+            next.format = format;
+        }
         if let Some(processor) = patch.processor.clone() {
             next.processor = processor;
         }
@@ -1391,6 +1395,7 @@ fn start_capture(
         config.camera_name.clone(),
         config.fps,
         config.resolution,
+        config.format,
         processor,
         config.detection.clone(),
         keep_retrying,

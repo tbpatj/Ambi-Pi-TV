@@ -50,22 +50,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let started = Instant::now();
     let mut marked_healthy = false;
-    let frame_time = Duration::from_millis(16);
+    // Exactly 60 Hz, on a fixed schedule: each tick is due one interval
+    // after the previous one was due (not after it finished), so late ticks
+    // don't make the loop drift.
+    let frame_time = Duration::from_nanos(1_000_000_000 / 60);
+    let mut next_tick = Instant::now();
     // Frames published by the captures, as last seen by this loop.
     let mut frames_seen = 0;
     let reason = loop {
         if let Some(reason) = shutdown::requested() {
             break reason;
         }
-        let start = Instant::now();
         state.tick()?;
         if !marked_healthy && started.elapsed() >= HEALTHY_AFTER {
             update::mark_healthy();
             marked_healthy = true;
         }
+        // A tick woken early by a camera frame leaves the schedule alone.
+        let now = Instant::now();
+        if now >= next_tick {
+            next_tick += frame_time;
+            if next_tick <= now {
+                // Fell more than a tick behind: restart from now instead of
+                // running a burst of catch-up ticks.
+                next_tick = now + frame_time;
+            }
+        }
         // Sleep until the next timer tick (animations, fades), but wake as
         // soon as a capture has a new frame so the LEDs show it right away.
-        state.wait_for_frame(&mut frames_seen, start + frame_time);
+        state.wait_for_frame(&mut frames_seen, next_tick);
     };
 
     state.shutdown();

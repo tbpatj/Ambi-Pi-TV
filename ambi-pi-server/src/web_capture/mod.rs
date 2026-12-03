@@ -1,6 +1,8 @@
 pub mod signal;
 
-use crate::config::{CaptureResolution, EdgeType, Fingerprint, ProcessorConfig, SignalDetection};
+use crate::config::{
+    CapturePixelFormat, CaptureResolution, EdgeType, Fingerprint, ProcessorConfig, SignalDetection,
+};
 use crate::frame_processing::{FrameProcessor, SampleLayout};
 use crate::utils::buffer_reader::BufferReader;
 use image::Rgb;
@@ -344,6 +346,7 @@ pub struct WebCapture {
     camera_name: Option<String>,
     fps: u32,
     resolution: Option<CaptureResolution>,
+    format: Option<CapturePixelFormat>,
     processor: FrameProcessor,
     detector: SignalDetector,
     results: CaptureResults,
@@ -474,19 +477,30 @@ fn format_rank(format: FrameFormat) -> u8 {
     }
 }
 
-/// The offered format at exactly `resolution` that best matches `fps`: the
-/// lowest frame rate at or above it, else the highest below it.
+fn frame_format(format: CapturePixelFormat) -> FrameFormat {
+    match format {
+        CapturePixelFormat::Mjpeg => FrameFormat::MJPEG,
+        CapturePixelFormat::Yuyv => FrameFormat::YUYV,
+    }
+}
+
+/// The offered format that best fits the request: at exactly `resolution`
+/// and in `format` when given; then the lowest frame rate at or above `fps`
+/// (else the highest below it); with no size given, the largest size.
 pub fn pick_format(
     formats: &[CameraFormat],
-    resolution: CaptureResolution,
+    resolution: Option<CaptureResolution>,
+    format: Option<FrameFormat>,
     fps: u32,
 ) -> Option<CameraFormat> {
     formats
         .iter()
         .filter(|f| {
-            f.resolution().width() == resolution.width
-                && f.resolution().height() == resolution.height
+            resolution.is_none_or(|r| {
+                f.resolution().width() == r.width && f.resolution().height() == r.height
+            })
         })
+        .filter(|f| format.is_none_or(|wanted| f.format() == wanted))
         .min_by_key(|f| {
             let rate = f.frame_rate();
             let (below, distance) = if rate >= fps {
@@ -494,27 +508,39 @@ pub fn pick_format(
             } else {
                 (true, fps - rate)
             };
-            (below, distance, format_rank(f.format()))
+            let area = f.resolution().width() * f.resolution().height();
+            (
+                below,
+                std::cmp::Reverse(area),
+                distance,
+                format_rank(f.format()),
+            )
         })
         .copied()
 }
 
-/// Open the camera. With a `resolution`, that size is tried once, whether
-/// or not the camera lists it; if the camera rejects it (or delivers a
-/// different size) it is reopened in its default (fastest) format. Returns
-/// what it's delivering and the formats it offers.
+/// Open the camera. With a `resolution` and/or `format`, that is tried
+/// once, whether or not the camera lists it; if the camera rejects it (or
+/// delivers something else) it is reopened in its default (fastest) format.
+/// Returns what it's delivering and the formats it offers.
 fn open_camera(
     camera_index: u32,
     fps: u32,
     resolution: Option<CaptureResolution>,
+    format: Option<CapturePixelFormat>,
 ) -> Result<(Camera, CaptureFormat, Vec<CaptureFormat>), NokhwaError> {
-    if let Some(r) = resolution {
-        match open_camera_at(camera_index, fps, r) {
+    if resolution.is_some() || format.is_some() {
+        match open_camera_at(camera_index, fps, resolution, format.map(frame_format)) {
             Ok(opened) => return Ok(opened),
-            Err(err) => eprintln!(
-                "camera {camera_index}: {}x{} @ {fps} fps not accepted ({err}); using its default format",
-                r.width, r.height
-            ),
+            Err(err) => {
+                let size = resolution.map_or("default size".to_string(), |r| {
+                    format!("{}x{}", r.width, r.height)
+                });
+                let kind = format.map_or("any format".to_string(), |f| format!("{f:?}"));
+                eprintln!(
+                    "camera {camera_index}: {size} {kind} @ {fps} fps not accepted ({err}); using its default format"
+                );
+            }
         }
     }
     let (mut camera, formats) = new_camera(camera_index)?;
@@ -532,31 +558,38 @@ fn new_camera(camera_index: u32) -> Result<(Camera, Vec<CameraFormat>), NokhwaEr
     Ok((camera, formats))
 }
 
-/// One attempt at `resolution`: the listed format that best matches `fps`,
-/// or (not listed) that size in the camera's default pixel format.
+/// One attempt at the requested size/format: the listed format that fits
+/// best, or (not listed) exactly what was asked for, filling the missing
+/// half from the camera's default format.
 fn open_camera_at(
     camera_index: u32,
     fps: u32,
-    resolution: CaptureResolution,
+    resolution: Option<CaptureResolution>,
+    format: Option<FrameFormat>,
 ) -> Result<(Camera, CaptureFormat, Vec<CaptureFormat>), NokhwaError> {
     let (mut camera, formats) = new_camera(camera_index)?;
-    let wanted = pick_format(&formats, resolution, fps).unwrap_or_else(|| {
+    let wanted = pick_format(&formats, resolution, format, fps).unwrap_or_else(|| {
+        let default = camera.camera_format();
         CameraFormat::new(
-            nokhwa::utils::Resolution::new(resolution.width, resolution.height),
-            camera.camera_format().format(),
+            resolution.map_or(default.resolution(), |r| {
+                nokhwa::utils::Resolution::new(r.width, r.height)
+            }),
+            format.unwrap_or(default.format()),
             fps,
         )
     });
-    // Goes straight to the driver, so sizes the camera doesn't list can be
-    // tried too. macOS errors on a size it has no format for; on Linux the
-    // driver may pick a nearby size, which nokhwa reports as an error.
+    // Goes straight to the driver, so formats the camera doesn't list can
+    // be tried too. macOS errors on one it has no match for; on Linux the
+    // driver may pick something nearby, which nokhwa reports as an error.
     #[allow(deprecated)]
     camera.set_camera_format(wanted)?;
     camera.open_stream()?;
-    if camera.camera_format().resolution() != wanted.resolution() {
+    let got = camera.camera_format();
+    if got.resolution() != wanted.resolution() || got.format() != wanted.format() {
         return Err(NokhwaError::GeneralError(format!(
-            "camera delivered {}",
-            camera.camera_format().resolution()
+            "camera delivered {} {}",
+            got.resolution(),
+            got.format()
         )));
     }
     Ok(opened(camera, &formats))
@@ -620,6 +653,7 @@ impl WebCapture {
             None,
             fps,
             None,
+            None,
             processor,
             detection,
             CaptureResults::new(stale_after_for_fps(fps)),
@@ -638,6 +672,7 @@ impl WebCapture {
         camera_name: Option<String>,
         fps: u32,
         resolution: Option<CaptureResolution>,
+        format: Option<CapturePixelFormat>,
         processor: FrameProcessor,
         detection: SignalDetection,
         keep_retrying: bool,
@@ -662,6 +697,7 @@ impl WebCapture {
                     camera_name,
                     fps,
                     resolution,
+                    format,
                     processor,
                     detection,
                     thread_results,
@@ -704,6 +740,7 @@ impl WebCapture {
         camera_name: Option<String>,
         fps: u32,
         resolution: Option<CaptureResolution>,
+        format: Option<CapturePixelFormat>,
         processor: FrameProcessor,
         detection: SignalDetection,
         results: CaptureResults,
@@ -716,6 +753,7 @@ impl WebCapture {
             camera_name,
             fps,
             resolution,
+            format,
             processor,
             detector: SignalDetector::new(detection, Instant::now()),
             results,
@@ -737,7 +775,7 @@ impl WebCapture {
 
     fn open(&mut self) -> Result<(), NokhwaError> {
         let index = resolve_camera_index(self.camera_name.as_deref(), self.camera_index)?;
-        let (camera, active, offered) = open_camera(index, self.fps, self.resolution)?;
+        let (camera, active, offered) = open_camera(index, self.fps, self.resolution, self.format)?;
         println!(
             "capture '{}': camera {index} delivering {}x{} {} @ {} fps",
             self.name, active.width, active.height, active.format, active.fps
@@ -1152,20 +1190,35 @@ mod tests {
         let r = |width, height| CaptureResolution { width, height };
         // Exact fps; MJPEG wins the tie.
         assert_eq!(
-            pick_format(&formats, r(1280, 720), 30),
+            pick_format(&formats, Some(r(1280, 720)), None, 30),
             Some(fmt(1280, 720, 30, FrameFormat::MJPEG))
         );
         // Nothing at 45: the next rate up beats the one below.
         assert_eq!(
-            pick_format(&formats, r(1280, 720), 45).map(|f| f.frame_rate()),
+            pick_format(&formats, Some(r(1280, 720)), None, 45).map(|f| f.frame_rate()),
             Some(60)
         );
         // Above everything offered: the highest below.
         assert_eq!(
-            pick_format(&formats, r(1920, 1080), 60).map(|f| f.frame_rate()),
+            pick_format(&formats, Some(r(1920, 1080)), None, 60).map(|f| f.frame_rate()),
             Some(30)
         );
-        assert_eq!(pick_format(&formats, r(640, 480), 30), None);
+        assert_eq!(pick_format(&formats, Some(r(640, 480)), None, 30), None);
+        // Format only: the largest size in that format meeting the fps.
+        assert_eq!(
+            pick_format(&formats, None, Some(FrameFormat::YUYV), 30),
+            Some(fmt(1280, 720, 30, FrameFormat::YUYV))
+        );
+        // Both: exact size in that format.
+        assert_eq!(
+            pick_format(&formats, Some(r(1280, 720)), Some(FrameFormat::YUYV), 60)
+                .map(|f| f.frame_rate()),
+            Some(30)
+        );
+        assert_eq!(
+            pick_format(&formats, Some(r(1920, 1080)), Some(FrameFormat::YUYV), 30),
+            None
+        );
     }
 
     #[test]

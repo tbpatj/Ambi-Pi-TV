@@ -29,6 +29,7 @@
 	import type {
 		CameraView,
 		CaptureFormat,
+		CapturePixelFormat,
 		CapturePatch,
 		CaptureView,
 		ProcessorConfig
@@ -162,6 +163,30 @@
 		if (active) return `Now ${active.width}×${active.height} ${active.format}`;
 		return 'Smaller = less CPU';
 	});
+	const FORMAT_CHOICES: { value: string; label: string; format: CapturePixelFormat | null }[] = [
+		{ value: 'auto', label: 'Auto', format: null },
+		{ value: 'mjpeg', label: 'MJPEG', format: 'mjpeg' },
+		{ value: 'yuyv', label: 'YUYV', format: 'yuyv' }
+	];
+	/** Set when the camera refused the chosen format and opened in its default. */
+	const formatFallback = $derived.by(() => {
+		const active = view?.active_format;
+		const wanted = view?.format;
+		if (!active || !wanted || active.format.toLowerCase() === wanted) return '';
+		return `Not supported; using ${active.format}`;
+	});
+	const formatDetail = $derived(
+		savingKey === 'format' ? 'Reopening the camera…' : 'YUYV = less lag'
+	);
+	/** A different format can mean a different size, and the server rescales
+	 * box size and padding to match, so reload them. */
+	const chooseFormat = async (value: string) => {
+		const option = FORMAT_CHOICES.find((o) => o.value === value);
+		if (!option) return;
+		await save('format', { format: option.format });
+		await load();
+	};
+
 	/** The server rescales box size and padding to match, so reload them. */
 	const chooseResolution = async (value: string) => {
 		const option = resolutionChoices.find((o) => o.value === value);
@@ -394,6 +419,29 @@
 								class={select}
 							>
 								{#each resolutionChoices as option (option.value)}
+									<option value={option.value}>{option.label}</option>
+								{/each}
+							</select>
+							{@render chevronDown()}
+						</div>
+					</SettingRow>
+					<SettingRow
+						icon="video_settings"
+						label="Format"
+						detail={formatDetail}
+						for="input-format"
+						error={errors.format || formatFallback}
+						divider
+					>
+						<div class="relative w-32">
+							<select
+								id="input-format"
+								value={view.format ?? 'auto'}
+								onchange={(e) => chooseFormat((e.currentTarget as HTMLSelectElement).value)}
+								disabled={savingKey === 'format'}
+								class={select}
+							>
+								{#each FORMAT_CHOICES as option (option.value)}
 									<option value={option.value}>{option.label}</option>
 								{/each}
 							</select>

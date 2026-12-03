@@ -192,6 +192,10 @@ export interface CaptureResolution {
 	height: number;
 }
 
+/** Pixel format to ask the camera for: `mjpeg` is compressed by the capture
+ * card, `yuyv` is uncompressed (skips the card's encoder; usually small sizes only). */
+export type CapturePixelFormat = 'mjpeg' | 'yuyv';
+
 /** One format a camera offers, or the one it's delivering. */
 export interface CaptureFormat {
 	width: number;
@@ -210,6 +214,8 @@ export interface CaptureConfig {
 	fps: number;
 	/** `null`/missing = the camera's default (fastest) format. */
 	resolution?: CaptureResolution | null;
+	/** `null`/missing = automatic. */
+	format?: CapturePixelFormat | null;
 	processor: ProcessorConfig;
 	detection?: SignalDetection;
 }
@@ -222,6 +228,8 @@ export interface CapturePatch {
 	/** `null` goes back to the camera's default. Box size and padding are
 	 * rescaled to match unless `processor` is sent too. */
 	resolution?: CaptureResolution | null;
+	/** `null` goes back to automatic. */
+	format?: CapturePixelFormat | null;
 	processor?: ProcessorConfig;
 	detection?: SignalDetection;
 }
@@ -242,6 +250,7 @@ export interface CaptureView {
 	camera_name?: string | null;
 	fps: number;
 	resolution?: CaptureResolution | null;
+	format?: CapturePixelFormat | null;
 	processor: ProcessorConfig;
 	/** What the camera is delivering while open; missing on older servers. */
 	active_format?: CaptureFormat | null;
