@@ -27,8 +27,10 @@ config=/boot/firmware/config.txt
 changed=0
 
 # 1. USB controller in device (peripheral) mode. Appended at the end so it
-#    lands in the [all] section whatever filters come before it.
-if ! grep -qE '^dtoverlay=dwc2' "$config"; then
+#    lands in the [all] section whatever filters come before it. Look for
+#    our exact line: stock config.txt already has `dtoverlay=dwc2,dr_mode=host`
+#    under [cm5], which doesn't apply to this Pi.
+if ! grep -qxE 'dtoverlay=dwc2,dr_mode=peripheral' "$config"; then
 	printf '\n[all]\n# ambi-pi: USB gadget mode for the USB link input\ndtoverlay=dwc2,dr_mode=peripheral\n' >>"$config"
 	echo "added dtoverlay=dwc2 to $config"
 	changed=1

@@ -105,6 +105,14 @@ fn main() -> ExitCode {
         };
     }
 
+    // Windows wakes sleeping threads on a ~15.6 ms tick by default, which
+    // turns the 16.7 ms frame wait into 31 ms (30 fps, uneven). Ask for 1 ms
+    // for as long as we run.
+    #[cfg(windows)]
+    unsafe {
+        windows::Win32::Media::timeBeginPeriod(1);
+    }
+
     println!("ambi-desk {VERSION}: looking for an Ambi-Pi on USB...");
     let mut last_problem = String::new();
     loop {
@@ -117,6 +125,12 @@ fn main() -> ExitCode {
         let problem = match path {
             None => "no Ambi-Pi found on USB yet (is it plugged into its data port?)".to_string(),
             Some(path) => match Link::open(&path) {
+                // Ports are opened exclusively, so "busy" almost always
+                // means another ambi-desk (or a serial monitor) has it.
+                Err(e) if e.to_string().to_lowercase().contains("busy") => format!(
+                    "can't open {path}: another program is using it (is ambi-desk \
+                     already running in another window?)"
+                ),
                 Err(e) => format!("can't open {path}: {e}"),
                 Ok(link) => {
                     println!("connected to {path}");

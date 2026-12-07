@@ -15,6 +15,9 @@ const GADGET_VID: u16 = 0x0525;
 const GADGET_PID: u16 = 0xA4A7;
 
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
+/// Windows: how often the reader checks for bytes from the Pi.
+#[cfg(windows)]
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// A serial port that is (probably) a Pi running ambi-pi.
 #[derive(Debug, Clone)]
@@ -117,6 +120,22 @@ impl Link {
                 let mut decoder = Decoder::new();
                 let mut buf = [0u8; 4096];
                 while !reader_stop.load(Ordering::Relaxed) {
+                    // Windows runs synchronous I/O on one port one call at a
+                    // time, so a read left waiting for the (mostly quiet) Pi
+                    // would hold up every frame we write for up to
+                    // READ_TIMEOUT. Only read once bytes have arrived.
+                    #[cfg(windows)]
+                    match reader.bytes_to_read() {
+                        Ok(0) => {
+                            std::thread::sleep(POLL_INTERVAL);
+                            continue;
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            let _ = tx.send(Incoming::Closed(e.to_string()));
+                            return;
+                        }
+                    }
                     match reader.read(&mut buf) {
                         Ok(0) => {}
                         Ok(n) => {
@@ -154,7 +173,13 @@ impl Link {
     pub fn send(&mut self, message: &Message) -> io::Result<()> {
         let frame = encode(message).map_err(io::Error::other)?;
         self.writer.write_all(&frame)?;
-        self.writer.flush()
+        // On Windows flush is FlushFileBuffers, which waits until the Pi has
+        // taken every byte; the write above already handed them to the driver.
+        if cfg!(windows) {
+            Ok(())
+        } else {
+            self.writer.flush()
+        }
     }
 }
 
