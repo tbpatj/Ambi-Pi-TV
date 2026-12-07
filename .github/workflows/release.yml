@@ -107,9 +107,46 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  desk:
+    name: Build ambi-desk for ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            asset: ambi-desk-macos-arm64.tar.gz
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: ambi-desk-windows-x64.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked -p ambi-desk --target ${{ matrix.target }}
+      - name: Collect binary
+        shell: bash
+        run: |
+          mkdir dist
+          bin=target/${{ matrix.target }}/release/ambi-desk
+          case "${{ matrix.asset }}" in
+            *.exe) cp "$bin.exe" "dist/${{ matrix.asset }}" ;;
+            # tar keeps the executable bit, which a bare download loses.
+            *.tar.gz) tar -czf "dist/${{ matrix.asset }}" -C "$(dirname "$bin")" ambi-desk ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+
   publish:
     name: Sign and publish
-    needs: build
+    needs: [build, desk]
     runs-on: ubuntu-24.04
     # Only this job sees the signing key; the build job runs third-party
     # build scripts and never gets it.
