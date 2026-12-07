@@ -19,6 +19,17 @@ case "$target" in
 	*) features=(--features rpi) ;;
 esac
 
+# Where the device looks for updates (owner/repo on GitHub), compiled in like
+# the release workflow does; without it the Updates page says updates aren't
+# configured. Defaults to this checkout's origin remote. Set it to an empty
+# string to build without updates.
+if [ -z "${AMBI_PI_UPDATE_REPO+set}" ]; then
+	origin="$(git -C "$root" remote get-url origin 2>/dev/null || true)"
+	AMBI_PI_UPDATE_REPO="$(printf '%s' "$origin" | sed -nE 's#^(https://github\.com/|git@github\.com:)([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//')"
+fi
+export AMBI_PI_UPDATE_REPO
+echo "==> Updates from: ${AMBI_PI_UPDATE_REPO:-(none, updates disabled)}"
+
 echo "==> Building frontend"
 (
 	cd "$root/ambi-pi-frontend"
