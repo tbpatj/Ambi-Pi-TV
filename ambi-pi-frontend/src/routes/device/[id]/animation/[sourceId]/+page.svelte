@@ -6,10 +6,14 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
+		BLACK,
+		colorsPatch,
 		deleteAmbientSource,
+		effectColors,
 		effectOf,
 		isAmbient,
-		MAX_GRADIENT_STOPS,
+		MAX_COLORS,
+		minColors,
 		saveSource,
 		selectSourceById,
 		sourceLabel,
@@ -117,13 +121,35 @@
 		scheduleSave();
 	}
 
-	// Gradient stops
-	const stops = $derived(fx?.kind === 'gradient' ? (fx.colors ?? []) : []);
+	// Colour list (gradient stops, palettes, breathe/pulse colours)
+	const fxColors = $derived(fx ? effectColors(fx) : null);
+	const setColors = (colors: RGB[], immediate = false) => {
+		if (fx) updateEffect(colorsPatch(fx, colors), immediate);
+	};
 	const setStop = (i: number, color: RGB) =>
-		updateEffect({ colors: stops.map((c, j) => (j === i ? color : c)) });
-	const removeStop = (i: number) => updateEffect({ colors: stops.filter((_, j) => j !== i) }, true);
-	const addStop = () =>
-		updateEffect({ colors: [...stops, stops[stops.length - 1] ?? WHITE] }, true);
+		setColors((fxColors ?? []).map((c, j) => (j === i ? color : c)));
+	const removeStop = (i: number) =>
+		setColors(
+			(fxColors ?? []).filter((_, j) => j !== i),
+			true
+		);
+	const addStop = () => {
+		const list = fxColors ?? [];
+		setColors([...list, list[list.length - 1] ?? WHITE], true);
+	};
+	const colorsHint = $derived(
+		fx?.kind === 'breathe'
+			? 'With more than one colour, each breath uses the next.'
+			: fx?.kind === 'pulse'
+				? 'With more than one colour, each pulse uses the next.'
+				: fx?.kind === 'twinkle'
+					? 'Each twinkle picks one of these.'
+					: fx?.kind === 'chase'
+						? 'Lights take these colours in turn.'
+						: fx?.kind === 'flow' || fx?.kind === 'fade'
+							? 'Blended in order, looping back to the first.'
+							: ''
+	);
 
 	// ── Show on strip ─────────────────────────────────────────────────────────
 	let showing = $state(false);
@@ -233,6 +259,35 @@
 	</div>
 {/snippet}
 
+{#snippet toggle(
+	icon: string,
+	label: string,
+	detail: string,
+	checked: boolean,
+	onchange: (v: boolean) => void
+)}
+	<SettingRow {icon} {label} {detail} divider>
+		<Switch {label} {checked} {onchange} />
+	</SettingRow>
+{/snippet}
+
+{#snippet background(value: RGB | undefined)}
+	<SettingRow
+		icon="format_color_fill"
+		label="Background"
+		detail="Colour between lights"
+		for="fx-bg"
+		divider
+	>
+		<ColorInput
+			id="fx-bg"
+			label="Background"
+			value={value ?? BLACK}
+			onchange={(c) => updateEffect({ background: c })}
+		/>
+	</SettingRow>
+{/snippet}
+
 <div class="bg-background-dark relative mx-auto flex min-h-screen w-full max-w-md flex-col">
 	<BreadCrumb onBack={() => goto(`/device/${deviceId}`)} {title} />
 
@@ -304,77 +359,11 @@
 					</div>
 				</section>
 
-				<section>
-					{@render sectionLabel('Look')}
-					<div class="overflow-hidden rounded-2xl bg-slate-900/80">
-						{#if fx.kind === 'rainbow'}
-							{@render slider(
-								'width',
-								'Spread',
-								'Rainbows along the strip',
-								(fx.spread ?? 1).toFixed(1),
-								0.1,
-								5,
-								0.1,
-								fx.spread ?? 1,
-								(v) => updateEffect({ spread: v })
-							)}
-						{:else if fx.kind === 'breathe'}
-							<SettingRow icon="palette" label="Colour" for="fx-color">
-								<ColorInput
-									id="fx-color"
-									label="Colour"
-									value={fx.color ?? WHITE}
-									onchange={(c) => updateEffect({ color: c })}
-								/>
-							</SettingRow>
-							{@render slider(
-								'brightness_low',
-								'Min brightness',
-								'Darkest point of a breath',
-								percent(fx.min ?? 0),
-								0,
-								255,
-								1,
-								fx.min ?? 0,
-								(v) => updateEffect({ min: v }),
-								true
-							)}
-						{:else if fx.kind === 'pulse'}
-							<SettingRow icon="palette" label="Colour" for="fx-color">
-								<ColorInput
-									id="fx-color"
-									label="Colour"
-									value={fx.color ?? WHITE}
-									onchange={(c) => updateEffect({ color: c })}
-								/>
-							</SettingRow>
-						{:else if fx.kind === 'fire'}
-							{@render slider(
-								'ac_unit',
-								'Cooling',
-								'Higher means shorter flames',
-								String(fx.cooling ?? 55),
-								20,
-								100,
-								1,
-								fx.cooling ?? 55,
-								(v) => updateEffect({ cooling: v })
-							)}
-							{@render slider(
-								'local_fire_department',
-								'Sparking',
-								'Higher means more sparks',
-								String(fx.sparking ?? 120),
-								50,
-								200,
-								1,
-								fx.sparking ?? 120,
-								(v) => updateEffect({ sparking: v }),
-								true
-							)}
-						{:else if fx.kind === 'gradient'}
-							{#each stops as stop, i (i)}
+				{#if fxColors}
+					<section>
+						{@render sectionLabel('Colours')}
+						<div class="overflow-hidden rounded-2xl bg-slate-900/80">
+							{#each fxColors as stop, i (i)}
 								<SettingRow icon="palette" label="Colour {i + 1}" for="stop-{i}" divider={i > 0}>
 									<div class="flex items-center gap-2">
 										<ColorInput
@@ -386,7 +375,7 @@
 										<button
 											type="button"
 											onclick={() => removeStop(i)}
-											disabled={stops.length <= 2}
+											disabled={fxColors.length <= minColors(fx.kind)}
 											class="flex size-10 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white disabled:opacity-40"
 											aria-label="Remove colour {i + 1}"
 											title="Remove colour {i + 1}"
@@ -396,7 +385,7 @@
 									</div>
 								</SettingRow>
 							{/each}
-							{#if stops.length < MAX_GRADIENT_STOPS}
+							{#if fxColors.length < MAX_COLORS}
 								<button
 									type="button"
 									onclick={addStop}
@@ -410,46 +399,199 @@
 									<span class="text-sm font-semibold text-white">Add colour</span>
 								</button>
 							{/if}
-							<SettingRow icon="swap_horiz" label="Scroll" detail="Move along the strip" divider>
-								<Switch
-									label="Scroll"
-									checked={!!fx.scroll}
-									onchange={(v) => updateEffect({ scroll: v }, true)}
-								/>
-							</SettingRow>
-						{:else if fx.kind === 'image'}
-							<SettingRow icon="animated_images" label="Image" for="fx-asset">
-								<div class="relative w-36">
-									<select
-										id="fx-asset"
-										value={fx.asset ?? ''}
-										onchange={(e) =>
-											updateEffect({ asset: (e.currentTarget as HTMLSelectElement).value }, true)}
-										class={select}
-									>
-										{#if !assets.some((a) => a.name === fx.asset)}
-											<option value={fx.asset ?? ''}>{fx.asset || '—'} (missing)</option>
-										{/if}
-										{#each assets as asset (asset.name)}
-											<option value={asset.name}>{asset.name}</option>
-										{/each}
-									</select>
-									<span
-										class="material-symbols-outlined pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[18px]! text-slate-400"
-										>expand_more</span
-									>
-								</div>
-							</SettingRow>
-							<SettingRow icon="blur_on" label="Smooth" detail="Blend between pixels" divider>
-								<Switch
-									label="Smooth"
-									checked={fx.interpolate ?? true}
-									onchange={(v) => updateEffect({ interpolate: v }, true)}
-								/>
-							</SettingRow>
+						</div>
+						{#if colorsHint}
+							<p class="px-1 pt-2 text-xs text-slate-500">{colorsHint}</p>
 						{/if}
-					</div>
-				</section>
+					</section>
+				{/if}
+
+				{#if fx.kind !== 'pulse'}
+					<section>
+						{@render sectionLabel('Look')}
+						<div class="overflow-hidden rounded-2xl bg-slate-900/80">
+							{#if fx.kind === 'rainbow'}
+								{@render slider(
+									'width',
+									'Spread',
+									'Rainbows along the strip',
+									(fx.spread ?? 1).toFixed(1),
+									0.1,
+									5,
+									0.1,
+									fx.spread ?? 1,
+									(v) => updateEffect({ spread: v })
+								)}
+								{@render slider(
+									'invert_colors',
+									'Saturation',
+									'Lower is more pastel',
+									percent(fx.saturation ?? 255),
+									0,
+									255,
+									1,
+									fx.saturation ?? 255,
+									(v) => updateEffect({ saturation: v }),
+									true
+								)}
+								{@render toggle('swap_horiz', 'Reverse', 'Flow the other way', !!fx.reverse, (v) =>
+									updateEffect({ reverse: v }, true)
+								)}
+							{:else if fx.kind === 'breathe'}
+								{@render slider(
+									'brightness_low',
+									'Min brightness',
+									'Darkest point of a breath',
+									percent(fx.min ?? 0),
+									0,
+									255,
+									1,
+									fx.min ?? 0,
+									(v) => updateEffect({ min: v })
+								)}
+							{:else if fx.kind === 'gradient'}
+								{@render slider(
+									'width',
+									'Repeat',
+									'Times along the strip',
+									`${(fx.spread ?? 1).toFixed(1)}×`,
+									0.5,
+									5,
+									0.1,
+									fx.spread ?? 1,
+									(v) => updateEffect({ spread: v })
+								)}
+								{@render toggle('moving', 'Scroll', 'Move along the strip', !!fx.scroll, (v) =>
+									updateEffect({ scroll: v }, true)
+								)}
+								{@render toggle('swap_horiz', 'Reverse', 'Flip the direction', !!fx.reverse, (v) =>
+									updateEffect({ reverse: v }, true)
+								)}
+							{:else if fx.kind === 'fade'}
+								{@render slider(
+									'pause',
+									'Hold',
+									'Time on each colour before fading',
+									percent(fx.hold ?? 64),
+									0,
+									242,
+									1,
+									fx.hold ?? 64,
+									(v) => updateEffect({ hold: v })
+								)}
+							{:else if fx.kind === 'twinkle'}
+								{@render slider(
+									'auto_awesome',
+									'Density',
+									'How many LEDs twinkle at once',
+									percent(fx.density ?? 128),
+									5,
+									255,
+									1,
+									fx.density ?? 128,
+									(v) => updateEffect({ density: v })
+								)}
+								{@render background(fx.background)}
+							{:else if fx.kind === 'comet'}
+								<SettingRow icon="palette" label="Colour" for="fx-color">
+									<ColorInput
+										id="fx-color"
+										label="Colour"
+										value={fx.color ?? WHITE}
+										onchange={(c) => updateEffect({ color: c })}
+									/>
+								</SettingRow>
+								{@render slider(
+									'straighten',
+									'Tail',
+									'Length, as a share of the strip',
+									`${Math.round((fx.tail ?? 0.3) * 100)}%`,
+									0.05,
+									1,
+									0.01,
+									fx.tail ?? 0.3,
+									(v) => updateEffect({ tail: v }),
+									true
+								)}
+								{@render toggle(
+									'sync_alt',
+									'Bounce',
+									'Sweep back and forth, else loop',
+									fx.bounce ?? true,
+									(v) => updateEffect({ bounce: v }, true)
+								)}
+								{@render background(fx.background)}
+							{:else if fx.kind === 'chase'}
+								{@render slider(
+									'space_bar',
+									'Spacing',
+									'LEDs from one light to the next',
+									String(fx.spacing ?? 4),
+									2,
+									20,
+									1,
+									fx.spacing ?? 4,
+									(v) => updateEffect({ spacing: v, size: Math.min(fx.size ?? 1, v - 1) })
+								)}
+								{@render slider(
+									'width',
+									'Size',
+									'LEDs in each light',
+									String(fx.size ?? 1),
+									1,
+									Math.max(1, (fx.spacing ?? 4) - 1),
+									1,
+									fx.size ?? 1,
+									(v) => updateEffect({ size: v }),
+									true
+								)}
+								{@render background(fx.background)}
+							{:else if fx.kind === 'flow'}
+								{@render slider(
+									'zoom_out_map',
+									'Scale',
+									'Blobs along the strip',
+									(fx.scale ?? 2).toFixed(1),
+									0.5,
+									8,
+									0.1,
+									fx.scale ?? 2,
+									(v) => updateEffect({ scale: v })
+								)}
+							{:else if fx.kind === 'image'}
+								<SettingRow icon="animated_images" label="Image" for="fx-asset">
+									<div class="relative w-36">
+										<select
+											id="fx-asset"
+											value={fx.asset ?? ''}
+											onchange={(e) =>
+												updateEffect({ asset: (e.currentTarget as HTMLSelectElement).value }, true)}
+											class={select}
+										>
+											{#if !assets.some((a) => a.name === fx.asset)}
+												<option value={fx.asset ?? ''}>{fx.asset || '—'} (missing)</option>
+											{/if}
+											{#each assets as asset (asset.name)}
+												<option value={asset.name}>{asset.name}</option>
+											{/each}
+										</select>
+										<span
+											class="material-symbols-outlined pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[18px]! text-slate-400"
+											>expand_more</span
+										>
+									</div>
+								</SettingRow>
+								<SettingRow icon="blur_on" label="Smooth" detail="Blend between pixels" divider>
+									<Switch
+										label="Smooth"
+										checked={fx.interpolate ?? true}
+										onchange={(v) => updateEffect({ interpolate: v }, true)}
+									/>
+								</SettingRow>
+							{/if}
+						</div>
+					</section>
+				{/if}
 
 				{#if fx.kind === 'image' && assets.length > 0}
 					<section>

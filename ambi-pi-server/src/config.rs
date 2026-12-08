@@ -2,8 +2,8 @@ use crate::device::peripheral::{ADDRESSABLE_PINS, Ws281xPeripheral};
 use crate::error::{AppError, AppResult};
 // Processor settings live in ambi-core (shared with the desktop companion);
 // re-exported so the rest of the server keeps using `crate::config::*`.
-pub use ambi_core::config::{AspectRatio, CaptureResolution, DeadzoneConfig, ProcessorConfig, Xy};
 pub use ambi_core::EdgeType;
+pub use ambi_core::config::{AspectRatio, CaptureResolution, DeadzoneConfig, ProcessorConfig, Xy};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -194,9 +194,7 @@ impl CaptureConfig {
                 .map_err(|e| AppError::Invalid(e.into()))?;
         }
         if let Some(aspect) = &self.processor.aspect_ratio {
-            aspect
-                .validate()
-                .map_err(|e| AppError::Invalid(e.into()))?;
+            aspect.validate().map_err(|e| AppError::Invalid(e.into()))?;
         }
         let fingerprints = &self.detection.no_signal_fingerprints;
         if fingerprints.len() > MAX_FINGERPRINTS {
@@ -327,12 +325,54 @@ fn default_white() -> [u8; 3] {
     [255, 255, 255]
 }
 
-fn default_cooling() -> u8 {
-    55
+fn default_full() -> u8 {
+    255
 }
 
-fn default_sparking() -> u8 {
-    120
+fn default_fade() -> Vec<[u8; 3]> {
+    vec![[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+}
+
+fn default_hold() -> u8 {
+    64
+}
+
+/// Warm whites and amber, like fairy lights.
+fn default_twinkle() -> Vec<[u8; 3]> {
+    vec![[255, 180, 90], [255, 220, 160], [255, 140, 40]]
+}
+
+fn default_density() -> u8 {
+    128
+}
+
+fn default_comet() -> [u8; 3] {
+    [0, 160, 255]
+}
+
+fn default_tail() -> f32 {
+    0.3
+}
+
+fn default_chase() -> Vec<[u8; 3]> {
+    vec![[255, 255, 255]]
+}
+
+fn default_spacing() -> u8 {
+    4
+}
+
+fn default_size() -> u8 {
+    1
+}
+
+/// Deep ocean blues and teals.
+fn default_flow() -> Vec<[u8; 3]> {
+    vec![[0, 20, 120], [0, 120, 200], [0, 200, 170], [30, 60, 200]]
+}
+
+fn default_scale() -> f32 {
+    2.0
 }
 
 fn default_gradient() -> Vec<[u8; 3]> {
@@ -347,36 +387,94 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
-    /// Rainbow cycling over time; `spread` = how many rainbows fit on the strip.
+    /// Rainbow cycling over time; `spread` = how many rainbows fit on the
+    /// strip, `saturation` 255 = vivid, 0 = white.
     Rainbow {
         #[serde(default = "default_spread")]
         spread: f32,
+        #[serde(default = "default_full")]
+        saturation: u8,
+        #[serde(default)]
+        reverse: bool,
     },
-    /// Sine brightness between `min` and full.
+    /// Sine brightness between `min` and full. With `colors`, each breath
+    /// uses the next colour (`color` is the single-colour form).
     Breathe {
         #[serde(default = "default_white")]
         color: [u8; 3],
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        colors: Vec<[u8; 3]>,
         #[serde(default)]
         min: u8,
     },
-    /// Sharp attack, slow decay, repeating.
+    /// Sharp attack, slow decay, repeating; cycles through `colors` if set.
     Pulse {
         #[serde(default = "default_white")]
         color: [u8; 3],
-    },
-    /// Classic heat-array fire (Fire2012).
-    Fire {
-        #[serde(default = "default_cooling")]
-        cooling: u8,
-        #[serde(default = "default_sparking")]
-        sparking: u8,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        colors: Vec<[u8; 3]>,
     },
     /// Multi-stop gradient across the strip, optionally scrolling.
+    /// `spread` = how many times it fits on the strip.
     Gradient {
         #[serde(default = "default_gradient")]
         colors: Vec<[u8; 3]>,
         #[serde(default)]
         scroll: bool,
+        #[serde(default = "default_spread")]
+        spread: f32,
+        #[serde(default)]
+        reverse: bool,
+    },
+    /// The whole strip fades from colour to colour; `hold` (0-255) is the
+    /// share of each step spent on a colour before blending to the next.
+    Fade {
+        #[serde(default = "default_fade")]
+        colors: Vec<[u8; 3]>,
+        #[serde(default = "default_hold")]
+        hold: u8,
+    },
+    /// Random LEDs softly twinkle in palette colours (TwinkleFox-style).
+    /// `density` 0-255 = how many are lit at once.
+    Twinkle {
+        #[serde(default = "default_twinkle")]
+        colors: Vec<[u8; 3]>,
+        #[serde(default = "default_density")]
+        density: u8,
+        #[serde(default)]
+        background: [u8; 3],
+    },
+    /// A bright head with a fading tail; `tail` is a fraction of the strip.
+    /// `bounce` sweeps back and forth (Larson scanner), else it wraps.
+    Comet {
+        #[serde(default = "default_comet")]
+        color: [u8; 3],
+        #[serde(default = "default_tail")]
+        tail: f32,
+        #[serde(default = "default_true")]
+        bounce: bool,
+        #[serde(default)]
+        background: [u8; 3],
+    },
+    /// Theatre chase: lit segments of `size` LEDs every `spacing` LEDs glide
+    /// along, cycling through `colors`.
+    Chase {
+        #[serde(default = "default_chase")]
+        colors: Vec<[u8; 3]>,
+        #[serde(default)]
+        background: [u8; 3],
+        #[serde(default = "default_spacing")]
+        spacing: u8,
+        #[serde(default = "default_size")]
+        size: u8,
+    },
+    /// Slowly drifting, organic blend of palette colours (noise-driven,
+    /// like a lava lamp). `scale` = roughly how many blobs along the strip.
+    Flow {
+        #[serde(default = "default_flow")]
+        colors: Vec<[u8; 3]>,
+        #[serde(default = "default_scale")]
+        scale: f32,
     },
     /// PNG animation: each row a frame, each column a position on the strip.
     Image {
@@ -389,7 +487,11 @@ pub enum Effect {
 
 impl Default for Effect {
     fn default() -> Self {
-        Self::Rainbow { spread: 1.0 }
+        Self::Rainbow {
+            spread: 1.0,
+            saturation: 255,
+            reverse: false,
+        }
     }
 }
 
@@ -1091,7 +1193,7 @@ mod tests {
                 mappings,
                 ..
             } => {
-                assert_eq!(*effect, Effect::Rainbow { spread: 1.0 });
+                assert_eq!(*effect, Effect::default());
                 assert_eq!(*speed, 1.0);
                 assert!(mappings.is_empty());
             }
@@ -1110,14 +1212,12 @@ mod tests {
             SourceConfig::Animation { effect, .. } => effect,
             other => panic!("{other:?}"),
         };
+        // Removed effects (fire) load as the default rainbow.
         assert_eq!(
             effect(parse(
-                r#"{"type":"animation","id":"a","effect":{"kind":"fire"}}"#
+                r#"{"type":"animation","id":"a","effect":{"kind":"fire","cooling":55}}"#
             )),
-            Effect::Fire {
-                cooling: 55,
-                sparking: 120
-            }
+            Effect::default()
         );
         assert_eq!(
             effect(parse(
@@ -1125,7 +1225,30 @@ mod tests {
             )),
             Effect::Breathe {
                 color: [1, 2, 3],
+                colors: vec![],
                 min: 0
+            }
+        );
+        // Old gradients gain the new fields with defaults.
+        assert_eq!(
+            effect(parse(
+                r#"{"type":"animation","id":"a","effect":{"kind":"gradient","colors":[[1,2,3]],"scroll":true}}"#
+            )),
+            Effect::Gradient {
+                colors: vec![[1, 2, 3]],
+                scroll: true,
+                spread: 1.0,
+                reverse: false
+            }
+        );
+        assert_eq!(
+            effect(parse(
+                r#"{"type":"animation","id":"a","effect":{"kind":"twinkle"}}"#
+            )),
+            Effect::Twinkle {
+                colors: default_twinkle(),
+                density: 128,
+                background: [0, 0, 0]
             }
         );
         assert_eq!(

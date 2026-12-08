@@ -2,7 +2,7 @@ use crate::animation_assets::{AssetCache, lookup_key};
 use crate::config::{
     DeviceConfig, DeviceKind, EdgeMapping, Effect, LedMapping, NoVideoAction, SourceConfig,
 };
-use crate::device::effects::{self, EffectState};
+use crate::device::effects::{self, RenderCtx};
 use crate::device::interpolator::{
     apply_edge_mappings, apply_mappings, average_all, average_mapped, lerp_rgb,
 };
@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 /// Blend time when what the strip shows changes (capture <-> fallback <-> off,
 /// or a different source is selected).
 pub const CROSSFADE: Duration = Duration::from_millis(500);
+/// Longest frame gap animation time advances by.
+const MAX_ANIM_STEP_SECS: f64 = 0.25;
 /// Re-send unchanged pixels at least this often.
 pub const RENDER_KEEPALIVE: Duration = Duration::from_secs(2);
 
@@ -125,8 +127,12 @@ pub struct LedStrip {
     render_cache: RenderCache,
     content_kind: Option<ContentKind>,
     content_source: String,
-    content_started: Instant,
-    effect_state: EffectState,
+    /// Animation time (seconds x speed), accumulated per tick so a speed
+    /// change continues from the current frame instead of jumping.
+    anim_t: f64,
+    last_tick: Instant,
+    /// Varies random effects (twinkle) between strips.
+    effect_salt: u32,
     playback: PlaybackMachine,
     control_mode: ControlMode,
     output: Box<dyn LedOutput>,
@@ -154,8 +160,9 @@ impl LedStrip {
             render_cache: RenderCache::default(),
             content_kind: None,
             content_source: String::new(),
-            content_started: now,
-            effect_state: EffectState::new(seed_for(&config.id)),
+            anim_t: 0.0,
+            last_tick: now,
+            effect_salt: seed_for(&config.id),
             playback: PlaybackMachine::new(now),
             control_mode: ControlMode::Follow,
             output,
@@ -224,6 +231,12 @@ impl LedStrip {
 
     pub fn tick(&mut self, ctx: &TickContext) {
         let now = ctx.now;
+        // Capped so a stalled tick doesn't make animations leap ahead.
+        let dt = now
+            .saturating_duration_since(self.last_tick)
+            .as_secs_f64()
+            .min(MAX_ANIM_STEP_SECS);
+        self.last_tick = now;
 
         // 1. What should we be showing?
         let (is_capture, live) = match self.config.selected() {
@@ -255,8 +268,7 @@ impl LedStrip {
             self.content_kind = Some(kind);
             self.content_source.clear();
             self.content_source.push_str(source_id);
-            self.content_started = now;
-            self.effect_state.reset();
+            self.anim_t = 0.0;
             self.smooth_primed = false;
         }
 
@@ -299,18 +311,13 @@ impl LedStrip {
                     mappings,
                     ..
                 }) => {
-                    let t = now
-                        .saturating_duration_since(self.content_started)
-                        .as_secs_f64()
-                        * *speed as f64;
-                    render_animation(
-                        effect,
-                        t,
-                        mappings,
-                        &mut self.effect_state,
-                        ctx.assets,
-                        &mut self.target,
-                    );
+                    self.anim_t += dt * *speed as f64;
+                    let fx = RenderCtx {
+                        t: self.anim_t,
+                        salt: self.effect_salt,
+                        curve: effects::envelope_gamma(self.config.gamma),
+                    };
+                    render_animation(effect, &fx, mappings, ctx.assets, &mut self.target);
                 }
                 _ => self.target.fill(BLACK),
             },
@@ -477,19 +484,17 @@ fn write_solid(
 /// (`led_start..=led_end`, reversed when `led_end < led_start`).
 fn render_animation(
     effect: &Effect,
-    t: f64,
+    fx: &RenderCtx,
     mappings: &[LedMapping],
-    state: &mut EffectState,
     assets: &AssetCache,
     target: &mut [Rgb<u8>],
 ) {
-    effects::advance(effect, t, state);
     let image = match effect {
         Effect::Image { asset, .. } => assets.get(lookup_key(asset)).map(|img| img.as_ref()),
         _ => None,
     };
     if mappings.is_empty() || target.len() == 1 {
-        effects::render(effect, t, state, image, target);
+        effects::render(effect, fx, image, target);
         return;
     }
     target.fill(BLACK);
@@ -501,7 +506,12 @@ fn render_animation(
             continue;
         }
         let span = &mut target[lo as usize..=hi as usize];
-        effects::render(effect, t, state, image, span);
+        // Each range gets its own random pattern.
+        let fx = RenderCtx {
+            salt: fx.salt.wrapping_add(lo as u32),
+            ..*fx
+        };
+        effects::render(effect, &fx, image, span);
         if m.led_end < m.led_start {
             span.reverse();
         }
@@ -512,8 +522,8 @@ fn render_animation(
 mod tests {
     use super::*;
     use crate::config::{AppConfig, NoVideoConfig};
-    use ambi_core::SampleLayout;
     use crate::web_capture::signal::SignalStatus;
+    use ambi_core::SampleLayout;
     use std::sync::{Arc, Mutex};
 
     type Log = Arc<Mutex<Vec<(Vec<Rgb<u8>>, u8, bool)>>>;
@@ -787,22 +797,23 @@ mod tests {
     #[test]
     fn animation_on_mapped_ranges_and_single_pixel() {
         let assets = AssetCache::new();
-        let mut state = EffectState::new(1);
+        let fx = RenderCtx::at(0.0);
         let effect = Effect::Gradient {
             colors: vec![[255, 0, 0], [0, 0, 255]],
             scroll: false,
+            spread: 1.0,
+            reverse: false,
         };
         let mut target = vec![Rgb([9, 9, 9]); 6];
         render_animation(
             &effect,
-            0.0,
+            &fx,
             &[LedMapping {
                 led_start: 4,
                 led_end: 1,
                 map_start: 0,
                 map_end: 0,
             }],
-            &mut state,
             &assets,
             &mut target,
         );
@@ -812,14 +823,7 @@ mod tests {
         assert_eq!(target[1], Rgb([0, 0, 255]));
 
         let mut one = vec![BLACK; 1];
-        render_animation(
-            &Effect::Rainbow { spread: 1.0 },
-            0.0,
-            &[],
-            &mut state,
-            &assets,
-            &mut one,
-        );
+        render_animation(&Effect::default(), &fx, &[], &assets, &mut one);
         assert_eq!(one[0], Rgb([255, 0, 0]));
     }
 }

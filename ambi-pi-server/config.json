@@ -68,17 +68,6 @@
         },
         {
           "type": "animation",
-          "id": "anim-fire",
-          "effect": {
-            "kind": "fire",
-            "cooling": 98,
-            "sparking": 120
-          },
-          "speed": 1.0,
-          "mappings": []
-        },
-        {
-          "type": "animation",
           "id": "anim-breathe",
           "effect": {
             "kind": "breathe",

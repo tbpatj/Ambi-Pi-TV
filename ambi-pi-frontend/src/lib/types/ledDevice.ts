@@ -34,11 +34,21 @@ export type RGB = [number, number, number];
 
 /** What an animation source draws. All fields optional; the server fills defaults. */
 export type AnimationEffect =
-	| { kind: 'rainbow'; spread?: number }
-	| { kind: 'breathe'; color?: RGB; min?: number }
-	| { kind: 'pulse'; color?: RGB }
-	| { kind: 'fire'; cooling?: number; sparking?: number }
-	| { kind: 'gradient'; colors?: RGB[]; scroll?: boolean }
+	| { kind: 'rainbow'; spread?: number; saturation?: number; reverse?: boolean }
+	/** `colors` (when set) cycle one per breath; `color` is the single-colour form. */
+	| { kind: 'breathe'; color?: RGB; colors?: RGB[]; min?: number }
+	| { kind: 'pulse'; color?: RGB; colors?: RGB[] }
+	| { kind: 'gradient'; colors?: RGB[]; scroll?: boolean; spread?: number; reverse?: boolean }
+	/** `hold` 0–255: share of each step spent on a colour before blending on. */
+	| { kind: 'fade'; colors?: RGB[]; hold?: number }
+	/** `density` 0–255: how many LEDs twinkle at once. */
+	| { kind: 'twinkle'; colors?: RGB[]; density?: number; background?: RGB }
+	/** `tail`: fraction of the strip. */
+	| { kind: 'comet'; color?: RGB; tail?: number; bounce?: boolean; background?: RGB }
+	/** `spacing` / `size` in LEDs. */
+	| { kind: 'chase'; colors?: RGB[]; background?: RGB; spacing?: number; size?: number }
+	/** `scale`: roughly how many blobs along the strip. */
+	| { kind: 'flow'; colors?: RGB[]; scale?: number }
 	| { kind: 'image'; asset?: string; interpolate?: boolean };
 
 export type EffectKind = AnimationEffect['kind'];

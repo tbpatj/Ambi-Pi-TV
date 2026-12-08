@@ -19,10 +19,14 @@ export type AmbientKey = Exclude<EffectKind, 'image'> | 'solid';
 
 export const PRESETS: { key: AmbientKey; label: string }[] = [
 	{ key: 'rainbow', label: 'Rainbow' },
+	{ key: 'gradient', label: 'Gradient' },
+	{ key: 'flow', label: 'Flow' },
+	{ key: 'fade', label: 'Colour fade' },
 	{ key: 'breathe', label: 'Breathe' },
 	{ key: 'pulse', label: 'Pulse' },
-	{ key: 'fire', label: 'Fire' },
-	{ key: 'gradient', label: 'Gradient' },
+	{ key: 'twinkle', label: 'Twinkle' },
+	{ key: 'comet', label: 'Comet' },
+	{ key: 'chase', label: 'Chase' },
 	{ key: 'solid', label: 'Static glow' }
 ];
 
@@ -30,25 +34,28 @@ const EFFECT_LABELS: Record<EffectKind, string> = {
 	rainbow: 'Rainbow',
 	breathe: 'Breathe',
 	pulse: 'Pulse',
-	fire: 'Fire',
 	gradient: 'Gradient',
+	fade: 'Colour fade',
+	twinkle: 'Twinkle',
+	comet: 'Comet',
+	chase: 'Chase',
+	flow: 'Flow',
 	image: 'Image'
 };
 
 export const WHITE: RGB = [255, 255, 255];
-export const MAX_GRADIENT_STOPS = 6;
+export const BLACK: RGB = [0, 0, 0];
+export const MAX_COLORS = 8;
 
-/** Effect with every field filled in, so editors always have a value to show. */
+/** Effect with every field filled in, so editors always have a value to show. Matches the server's defaults. */
 export function defaultEffect(kind: EffectKind, asset = ''): AnimationEffect {
 	switch (kind) {
 		case 'rainbow':
-			return { kind, spread: 1 };
+			return { kind, spread: 1, saturation: 255, reverse: false };
 		case 'breathe':
-			return { kind, color: WHITE, min: 0 };
+			return { kind, color: WHITE, colors: [], min: 0 };
 		case 'pulse':
-			return { kind, color: WHITE };
-		case 'fire':
-			return { kind, cooling: 55, sparking: 120 };
+			return { kind, color: WHITE, colors: [] };
 		case 'gradient':
 			return {
 				kind,
@@ -56,11 +63,82 @@ export function defaultEffect(kind: EffectKind, asset = ''): AnimationEffect {
 					[255, 0, 0],
 					[0, 0, 255]
 				],
-				scroll: false
+				scroll: false,
+				spread: 1,
+				reverse: false
+			};
+		case 'fade':
+			return {
+				kind,
+				colors: [
+					[255, 0, 0],
+					[0, 255, 0],
+					[0, 0, 255]
+				],
+				hold: 64
+			};
+		case 'twinkle':
+			return {
+				kind,
+				colors: [
+					[255, 180, 90],
+					[255, 220, 160],
+					[255, 140, 40]
+				],
+				density: 128,
+				background: BLACK
+			};
+		case 'comet':
+			return { kind, color: [0, 160, 255], tail: 0.3, bounce: true, background: BLACK };
+		case 'chase':
+			return { kind, colors: [WHITE], background: BLACK, spacing: 4, size: 1 };
+		case 'flow':
+			return {
+				kind,
+				colors: [
+					[0, 20, 120],
+					[0, 120, 200],
+					[0, 200, 170],
+					[30, 60, 200]
+				],
+				scale: 2
 			};
 		case 'image':
 			return { kind, asset, interpolate: true };
 	}
+}
+
+/**
+ * The colours an effect draws with, as an editable list. Breathe and pulse
+ * keep a single `color` until a second colour is added.
+ */
+export function effectColors(effect: AnimationEffect): RGB[] | null {
+	switch (effect.kind) {
+		case 'breathe':
+		case 'pulse':
+			return effect.colors?.length ? effect.colors : [effect.color ?? WHITE];
+		case 'gradient':
+		case 'fade':
+		case 'twinkle':
+		case 'chase':
+		case 'flow':
+			return effect.colors ?? [];
+		default:
+			return null;
+	}
+}
+
+/** Patch that sets an effect's colour list (see `effectColors`). */
+export function colorsPatch(effect: AnimationEffect, colors: RGB[]): Record<string, unknown> {
+	if (effect.kind === 'breathe' || effect.kind === 'pulse') {
+		return { color: colors[0] ?? WHITE, colors: colors.length > 1 ? colors : [] };
+	}
+	return { colors };
+}
+
+/** Fewest colours an effect's list may shrink to. */
+export function minColors(kind: EffectKind): number {
+	return kind === 'gradient' || kind === 'fade' ? 2 : 1;
 }
 
 /** The source's effect with defaults filled in (old configs may lack `effect`). */
