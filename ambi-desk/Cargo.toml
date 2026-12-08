@@ -1,6 +1,6 @@
 [package]
 name = "ambi-desk"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Desktop companion for ambi-pi: captures the screen, samples its edges and sends the colours to the Pi over USB."
 publish = false
